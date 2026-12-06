@@ -69,7 +69,7 @@ export const settingsPageDoc: HelpDoc = {
       id: 'muse',
       name: 'Tab Muse AI (Meta)',
       what: 'Thẻ “Tài khoản Muse”: “(+) Thêm tài khoản Muse” mở Chrome với profile mới, bạn đăng nhập Meta/Muse, app tự nhận khi đăng nhập xong. Trên mỗi dòng có nút mở Chrome (xem chat trên muse.ai), kiểm tra phiên, “Đăng nhập lại”, đổi tên (bút chì) và xóa. Bên dưới là “Cấu hình sinh video”: thư mục lưu video MP4 (có “Mở thư mục”), thời gian chờ video (tối thiểu 600 giây) và tiền tố prompt mặc định.',
-      tip: 'Tạo video kết nối thẳng tới Muse bằng phiên đã lưu, không cần mở Chrome. Muse Studio cần ít nhất một tài khoản “Sẵn sàng”.',
+      tip: 'Tạo video kết nối thẳng tới Muse bằng phiên đã lưu, không cần mở Chrome. Muse Studio, Muse Canvas và Chiến dịch AI (ảnh Muse) cần ít nhất một tài khoản “Sẵn sàng”.',
     },
     {
       id: 'lien-he',

@@ -35,6 +35,8 @@ from app.veo.router import router as veo_router
 from app.ai.muse.router import router as muse_router
 from app.muse_production import runner as production_runner
 from app.muse_production.router import router as production_router
+from app.muse_studio import service as muse_studio_service
+from app.muse_studio.router import router as muse_studio_router
 from app.ai.image_gen.router import router as image_gen_router
 from app.workflow.router import router as workflow_router
 from app.campaign.router import router as campaign_router
@@ -75,6 +77,8 @@ async def lifespan(app: FastAPI):
         logging.getLogger("campaign").exception("Không khởi tạo được Campaign engine")
 
     production_runner.startup()
+    # Lượt Muse Studio còn dở khi tắt app -> interrupted (chỉ được Đọc lại từ chat, không gửi lại)
+    muse_studio_service.startup()
     yield
 
     # Dọn dẹp khi tắt server
@@ -92,6 +96,7 @@ app.include_router(campaign_router)
 app.include_router(motion_long_router)
 app.include_router(muse_router)
 app.include_router(production_router)
+app.include_router(muse_studio_router)
 app.include_router(image_gen_router)
 app.include_router(voices_router)
 app.include_router(media_router)

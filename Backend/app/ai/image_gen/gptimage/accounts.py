@@ -22,6 +22,20 @@ from typing import Any, Optional
 
 from app.core.config import DATA_DIR
 
+# Khóa dùng chung theo FILE: mỗi lần gọi get_store() tạo một đối tượng mới, nên khóa theo đối tượng không chặn được
+# hai luồng (vd. nhiều lượt Muse Studio song song) cùng đọc-sửa-ghi một file và tranh nhau file .tmp.
+_PATH_LOCKS: dict[str, threading.RLock] = {}
+_PATH_LOCKS_GUARD = threading.Lock()
+
+
+def _lock_for_path(path: Path) -> threading.RLock:
+    key = os.path.normcase(str(path.resolve()))
+    with _PATH_LOCKS_GUARD:
+        lock = _PATH_LOCKS.get(key)
+        if lock is None:
+            lock = _PATH_LOCKS[key] = threading.RLock()
+        return lock
+
 
 class RotatingAccountStore:
     """Kho có nhiều account dùng luân phiên, mỗi account có thể bị rate-limit / hết hạn cookie."""
@@ -33,7 +47,7 @@ class RotatingAccountStore:
     def __init__(self, data_dir: Path | str | None = None):
         base = Path(data_dir) if data_dir else DATA_DIR
         self._path = base / self.FILENAME
-        self._lock = threading.Lock()
+        self._lock = _lock_for_path(self._path)
 
     def _now(self) -> float:
         return time.time()

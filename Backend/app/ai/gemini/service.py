@@ -11,7 +11,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, sync_pla
 
 from app.ai.gemini.accounts import get_store, profiles_dir
 from app.ai.gemini.template import DEFAULT_UA
-from app.core.chrome import close_chrome_gracefully, find_free_cdp_port
+from app.core.chrome import close_chrome_gracefully, find_free_cdp_port, port_listening
 from app.core.config import settings
 
 
@@ -125,10 +125,11 @@ def capture_session(
         cdp_up = False
         while time.monotonic() < deadline:
             try:
-                with urllib.request.urlopen(f"{cdp_url}/json/version", timeout=2) as response:
-                    if response.status == 200:
-                        cdp_up = True
-                        break
+                if port_listening(cdp_port):
+                    with urllib.request.urlopen(f"{cdp_url}/json/version", timeout=2) as response:
+                        if response.status == 200:
+                            cdp_up = True
+                            break
             except Exception:
                 pass
             if proc.poll() is not None:

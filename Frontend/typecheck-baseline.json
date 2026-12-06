@@ -8,7 +8,6 @@
   "src/features/settings/components/GeminiSection.tsx | TS2552": 2,
   "src/features/settings/components/GeminiSection.tsx | TS7006": 1,
   "src/features/stories/StoriesPage.tsx | TS2339": 4,
-  "src/features/studio/components/BatchQueuePanel.tsx | TS2345": 2,
   "src/features/studio/components/BatchQueuePanel.tsx | TS2503": 1,
   "src/features/video/useVideoWorkspace.ts | TS2339": 5,
   "src/features/workflow/__tests__/mediaDedup.test.ts | TS2322": 1,

@@ -1,0 +1,136 @@
+/* Muse Studio: Dự án GPT + Muse. Mọi class có tiền tố ms-. */
+.ms-page { max-width: 1480px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; color: #0f172a; }
+.ms-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; }
+.ms-btn { display: inline-flex; align-items: center; gap: 5px; padding: 6px 11px; border-radius: 7px; border: 1px solid #cbd5e1; background: #fff; color: #334155; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.ms-btn:hover:not(:disabled) { background: #f8fafc; border-color: #94a3b8; }
+.ms-btn:disabled { opacity: .5; cursor: not-allowed; }
+.ms-btn.primary { background: #4f46e5; border-color: #4f46e5; color: #fff; }
+.ms-btn.primary:hover:not(:disabled) { background: #4338ca; }
+.ms-btn.ghost { border-color: transparent; background: transparent; color: #64748b; }
+.ms-btn.ghost:hover:not(:disabled) { background: #f1f5f9; color: #0f172a; }
+.ms-btn.danger { color: #b91c1c; }
+.ms-btn.small { padding: 4px 8px; font-size: 11.5px; }
+.ms-input, .ms-select, .ms-textarea { height: auto; min-height: 0; width: 100%; border: 1px solid #cbd5e1; border-radius: 7px; padding: 7px 9px; font: inherit; font-size: 12.5px; color: #0f172a; background: #fff; }
+.ms-input:focus, .ms-select:focus, .ms-textarea:focus { outline: 0; border-color: #6366f1; box-shadow: 0 0 0 3px rgba(99, 102, 241, .12); }
+.ms-textarea { resize: vertical; line-height: 1.5; }
+/* Ô tự giãn theo nội dung: không có thanh cuộn lồng trong trang đang cuộn */
+.ms-textarea.auto { field-sizing: content; resize: none; overflow: hidden; min-height: 34px; }
+.ms-select { width: auto; padding: 5px 8px; font-weight: 600; }
+.ms-select.xs { padding: 1px 4px; font-size: 11px; border-radius: 999px; }
+.ms-label { display: block; font-size: 11.5px; font-weight: 700; color: #475569; margin: 0 0 4px; }
+.ms-hint { font-size: 11.5px; color: #64748b; }
+.ms-error { padding: 8px 12px; border-radius: 8px; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; font-size: 12.5px; display: flex; gap: 8px; align-items: flex-start; }
+.ms-warn { padding: 8px 12px; border-radius: 8px; background: #fffbeb; border: 1px solid #fde68a; color: #92400e; font-size: 12.5px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ms-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0; white-space: nowrap; }
+.ms-chip.ok { background: #ecfdf5; color: #15803d; border-color: #bbf7d0; }
+.ms-chip.tight { background: #fffbeb; color: #b45309; border-color: #fde68a; }
+.ms-chip.over { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
+.ms-chip.merged { background: #f5f3ff; color: #6d28d9; border-color: #ddd6fe; }
+.ms-chip.run { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+
+/* ── Đầu trang ── */
+.ms-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; }
+.ms-header-left { display: flex; align-items: center; gap: 12px; min-width: 0; flex-wrap: wrap; }
+.ms-logo { width: 36px; height: 36px; border-radius: 8px; background: #0f172a; color: #fff; display: grid; place-items: center; flex-shrink: 0; }
+.ms-title { font-size: 15px; font-weight: 700; margin: 0; }
+.ms-project-picker { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ms-project-picker .ms-select { max-width: 340px; }
+.ms-header-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ms-account { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border-radius: 8px; background: #f8fafc; border: 1px solid #e2e8f0; font-size: 12px; }
+.ms-account.locked { background: #eef2ff; border-color: #c7d2fe; color: #3730a3; }
+.ms-account strong { font-weight: 700; }
+.ms-running { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.ms-running .ms-chip { cursor: pointer; }
+.ms-running .ms-chip:hover { border-color: #93c5fd; }
+.ms-status { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 7px; font-size: 11.5px; font-weight: 600; cursor: pointer; border: 1px solid #fde68a; background: #fef3c7; color: #b45309; }
+.ms-status.on { border-color: #bbf7d0; background: #ecfdf5; color: #15803d; }
+.ms-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+/* ── 2 cột. Màn hình đủ lớn: trang vừa khít khung nhìn, mỗi cột tự cuộn (cột phải: xem video trên, chat luôn ở đáy) ── */
+.ms-split { display: grid; grid-template-columns: minmax(380px, 460px) minmax(0, 1fr); gap: 14px; align-items: start; }
+.ms-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.ms-dock > section { flex-shrink: 0; }
+.ms-dock > .ms-timeline-card { display: flex; flex-direction: column; }
+.ms-timeline-card .ms-timeline { max-height: 62vh; }
+@media (max-width: 1100px) { .ms-split { grid-template-columns: 1fr; } }
+/* Cửa sổ đủ cao: trang vừa khít khung nhìn. Không khung nào được co nhỏ hơn nội dung của nó (co khung mà
+   video bên trong không co thì video tràn đè lên hội thoại): video có chiều cao tính sẵn theo khung nhìn,
+   chỉ hội thoại nhận phần còn lại và tự cuộn. Thấp hơn ngưỡng thì quay về cuộn cả trang. */
+@media (min-width: 1101px) and (min-height: 760px) {
+  /* .content-wrap: topbar 66px, đệm trên 22px, đệm dưới 48px */
+  .ms-page { height: calc(100vh - 66px - 22px - 48px); }
+  .ms-page > * { flex-shrink: 0; }
+  .ms-page > .ms-split { flex: 1 1 auto; min-height: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch; }
+  .ms-split > .ms-col { min-height: 0; }
+  .ms-split > .ms-col:not(.ms-dock) { overflow-y: auto; padding-right: 4px; scrollbar-gutter: stable; }
+  .ms-dock .ms-video { height: clamp(150px, calc(100vh - 760px), 42vh); max-height: none; }
+  .ms-dock > .ms-timeline-card { flex: 1 1 0; min-height: 160px; }
+  .ms-dock .ms-timeline { flex: 1; min-height: 0; max-height: none; }
+}
+.ms-section { padding: 12px 14px; display: flex; flex-direction: column; gap: 9px; }
+.ms-section.drag-over { border-color: #6366f1; background: #f5f7ff; }
+.ms-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; }
+.ms-section-head h2 { margin: 0; font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+.ms-fold { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: #0f172a; background: none; border: 0; padding: 0; cursor: pointer; }
+.ms-fold:hover { color: #4f46e5; }
+.ms-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ms-row > .grow { flex: 1; min-width: 0; }
+
+/* Dòng tóm tắt của khối đang thu gọn */
+.ms-summary { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 9px; border: 1px solid #eef2f7; border-radius: 7px; background: #f8fafc; font: inherit; font-size: 12px; color: #475569; text-align: left; cursor: pointer; }
+.ms-summary:hover { border-color: #c7d2fe; background: #f5f7ff; }
+.ms-summary-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.ms-refs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ms-ref { position: relative; width: 52px; height: 52px; border-radius: 7px; overflow: hidden; border: 1px solid #e2e8f0; background: #f1f5f9; display: grid; place-items: center; font-size: 10px; color: #64748b; flex-shrink: 0; }
+.ms-ref.sm { width: 22px; height: 22px; border-radius: 5px; }
+.ms-ref.add { border: 1.5px dashed #cbd5e1; background: #fff; color: #64748b; cursor: pointer; }
+.ms-ref.add:hover { border-color: #6366f1; color: #4f46e5; background: #eef2ff; }
+.ms-ref img { width: 100%; height: 100%; object-fit: cover; }
+.ms-ref button { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; border-radius: 50%; background: rgba(15, 23, 42, .7); color: #fff; display: grid; place-items: center; }
+
+/* Danh sách đoạn: dạng accordion, đoạn thu gọn chỉ cao 2 dòng */
+.ms-seg-list { display: flex; flex-direction: column; border: 1px solid #e2e8f0; border-radius: 9px; overflow: hidden; }
+.ms-seg { padding: 7px 10px 8px; display: flex; flex-direction: column; gap: 5px; background: #fff; border-top: 1px solid #eef2f7; border-left: 3px solid transparent; }
+.ms-seg:first-child { border-top: 0; }
+.ms-seg.has-video { border-left-color: #a5b4fc; }
+.ms-seg.open { background: #fcfcff; gap: 7px; padding-bottom: 10px; }
+.ms-seg-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ms-seg-toggle { display: inline-flex; align-items: center; gap: 5px; min-width: 0; flex: 1; background: none; border: 0; padding: 2px 0; cursor: pointer; color: #64748b; text-align: left; font: inherit; }
+.ms-seg.open .ms-seg-toggle { flex: 0 0 auto; }
+.ms-seg-toggle:hover .ms-seg-num { text-decoration: underline; }
+.ms-seg-num { font-size: 12px; font-weight: 800; color: #4f46e5; white-space: nowrap; }
+.ms-seg-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; color: #1e293b; }
+.ms-seg-title { flex: 1; min-width: 80px; height: auto; min-height: 0; border: 1px solid transparent; border-radius: 6px; padding: 2px 6px; font: inherit; font-size: 12.5px; font-weight: 600; background: transparent; }
+.ms-seg-title:hover, .ms-seg-title:focus { border-color: #cbd5e1; background: #fff; outline: 0; }
+.ms-seg-meta { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; padding-left: 18px; }
+
+/* ── Phòng dựng ── */
+.ms-player { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.ms-pills { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.ms-pill { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; padding: 4px 10px; border-radius: 999px; border: 1px solid #e2e8f0; background: #fff; font-size: 12px; font-weight: 600; color: #334155; cursor: pointer; }
+.ms-pill:hover { border-color: #a5b4fc; }
+.ms-pill.active { background: #4f46e5; border-color: #4f46e5; color: #fff; }
+.ms-pill.merged.active { background: #6d28d9; border-color: #6d28d9; }
+.ms-pill:disabled { opacity: .45; cursor: default; }
+.ms-video { width: 100%; max-height: 40vh; background: #0b1220; border-radius: 8px; aspect-ratio: 16 / 9; object-fit: contain; }
+.ms-empty { padding: 36px 12px; text-align: center; color: #94a3b8; font-size: 12.5px; background: #f8fafc; border-radius: 8px; }
+
+.ms-timeline { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; max-height: 62vh; overflow-y: auto; }
+.ms-turn { display: flex; flex-direction: column; gap: 6px; }
+.ms-bubble { max-width: 92%; padding: 8px 11px; border-radius: 10px; font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+.ms-bubble.user { align-self: flex-end; background: #eef2ff; border: 1px solid #c7d2fe; color: #1e1b4b; }
+.ms-bubble.user.collapsed { max-height: 5.2em; overflow: hidden; cursor: pointer; mask-image: linear-gradient(#000 60%, transparent); }
+.ms-bubble.muse { align-self: flex-start; background: #f8fafc; border: 1px solid #e2e8f0; }
+.ms-turn-meta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 11px; color: #64748b; }
+.ms-turn-meta.user { justify-content: flex-end; }
+.ms-out { align-self: flex-start; width: min(360px, 92%); border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden; background: #fff; }
+.ms-out.merged { border-color: #ddd6fe; }
+.ms-out video { width: 100%; display: block; background: #0b1220; aspect-ratio: 16 / 9; }
+.ms-out-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 7px 9px; }
+.ms-progress { align-self: stretch; padding: 9px 12px; border-radius: 9px; background: #eff6ff; border: 1px solid #bfdbfe; color: #1e3a8a; font-size: 12.5px; display: flex; gap: 8px; align-items: center; }
+
+.ms-composer { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.ms-composer .ms-textarea.auto { max-height: 160px; overflow-y: auto; }
+.ms-quote { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-left: 3px solid #6366f1; background: #eef2ff; border-radius: 6px; font-size: 12px; color: #3730a3; }
+.ms-quote span { flex: 1; min-width: 0; }

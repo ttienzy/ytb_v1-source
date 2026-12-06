@@ -58,3 +58,26 @@ test('mọi loại node Muse Canvas đều được đăng ký trong MUSE_NODE_T
       + missing.join(', '),
   )
 })
+
+test('lỗi tải danh sách tài khoản không được biến thành danh sách rỗng', () => {
+  // Đã xảy ra 2026-12-06: Muse Studio gọi listMuseAccounts().catch(() => []) — backend đang khởi động lại nên
+  // trang báo "Chưa có tài khoản Muse nào" dù người dùng đã thêm 2 tài khoản, và không tự hết.
+  // Được phép khi rỗng KHÔNG dẫn tới thông báo / quyết định nào (ghi lý do ở đây).
+  const ALLOWED = new Set(['fetchFlowAccounts']) // chỉ để hiện gợi ý "Tài khoản Flow vừa thấy"; rỗng thì ẩn gợi ý
+  const offenders: string[] = []
+  for (const file of sourceFiles(SRC)) {
+    const code = stripComments(readFileSync(file, 'utf8'))
+    for (const m of code.matchAll(/(\w*Accounts)\([^)]*\)\s*\.catch\(\s*\(\)\s*=>\s*\[\]\s*\)/g)) {
+      if (!ALLOWED.has(m[1])) offenders.push(`${relative(SRC, file)}: ${m[0]}`)
+    }
+    for (const m of code.matchAll(/function\s+(\w*Accounts)\s*\([^)]*\)[^{]*\{([\s\S]*?)\n\}/g)) {
+      if (/if\s*\(\s*!\s*\w+\.ok\s*\)\s*return\s*\[\]/.test(m[2])) offenders.push(`${relative(SRC, file)}: ${m[1]}() trả [] khi HTTP lỗi`)
+    }
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    'Lỗi tải tài khoản phải được báo là LỖI (kèm nút Thử lại), không phải "chưa có tài khoản": để hàm ném lỗi khi !res.ok ' +
+      'và giữ trạng thái loading | error | ok (xem AccountsLoad trong features/muse-studio/services/studioLogic.ts).',
+  )
+})

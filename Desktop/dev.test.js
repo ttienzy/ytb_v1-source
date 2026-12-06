@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { collectVictims, isManagedChild, isBackendSource, createChangeFilter, listBackendSources, activeFlowJobs, ACTIVE_FLOW_STATUSES } = require('./dev.js')
+const { collectVictims, isManagedChild, isBackendSource, createChangeFilter, listBackendSources, activeFlowJobs, ACTIVE_FLOW_STATUSES, activeMuseJobs, MUSE_ACTIVE_PATH } = require('./dev.js')
 
 const T0 = Date.parse('2026-11-09T14:00:00Z')
 const p = (pid, ppid, name, cmd = '', createdOffsetMs = 0) => ({ pid, ppid, name, cmd, created: T0 + createdOffsetMs })
@@ -149,4 +149,16 @@ test('looksOurs KHÔNG nhận tiến trình lạ có tên exe giống nhưng cmd
   const { looksOurs } = require('./dev.js')
   // Đây là bản đóng gói của chúng ta hoặc app lạ: hành vi chủ ý là nhận ra exe theo tên
   assert.ok(looksOurs(foreign), 'backend_server.exe theo tên được coi là của mình (có chủ ý)')
+})
+
+
+test('hoãn restart cả khi Muse Studio còn lượt đang chạy; đường dẫn khớp router backend', () => {
+  assert.deepEqual(activeMuseJobs({ jobs: [{ project_id: 'ms_a', job: 'turn_1' }, { project_id: 'ms_b', job: 'sync' }] })
+    .map(j => j.job_id), ['muse:ms_a', 'muse:ms_b'])
+  assert.deepEqual(activeMuseJobs(null), [])
+  assert.deepEqual(activeMuseJobs({ jobs: 'x' }), [])
+  const src = fs.readFileSync(path.join(__dirname, '..', 'Backend', 'app', 'muse_studio', 'router.py'), 'utf8')
+  const prefix = /APIRouter\(prefix="([^"]+)"/.exec(src)?.[1]
+  assert.ok(prefix && src.includes('@router.get("/active")'), 'backend muse_studio/router.py phải có GET /active')
+  assert.equal(MUSE_ACTIVE_PATH, `${prefix}/active`, 'dev.js hỏi sai đường dẫn lượt Muse Studio đang chạy')
 })

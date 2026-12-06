@@ -134,6 +134,8 @@ def chrome(monkeypatch, tmp_path):
 
     monkeypatch.setattr(G.subprocess, "Popen", popen)
     monkeypatch.setattr(G.urllib.request, "urlopen", urlopen)
+    # Chrome giả không mở cổng thật: để urlopen giả quyết định CDP có lên hay không
+    monkeypatch.setattr(G, "port_listening", lambda port: True)
     monkeypatch.setattr(G, "sync_playwright", lambda: FakePlaywright(FakeBrowser(FakeContext(c.cookies, c.pages))))
     monkeypatch.setattr(G, "_session_valid", lambda header, ua: c.valid)
     return c

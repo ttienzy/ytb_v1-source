@@ -56,14 +56,17 @@ export function PippitSection() {
   const [tasks, setTasks] = useState<PippitTask[]>([])
   const [tasksLoading, setTasksLoading] = useState(false)
 
+  // Lỗi tải KHÁC danh sách rỗng: lỗi mà hiện "Chưa có tài khoản" sẽ làm người dùng tưởng mất tài khoản.
+  const [accountsError, setAccountsError] = useState('')
   const loadPippitAccounts = useCallback(async () => {
     try {
       const res = await fetch(`${API_URL}/api/pippit/accounts`)
-      if (!res.ok) throw new Error()
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const data: PippitAccount[] = await res.json()
       setAccounts(data)
-    } catch {
-      // ignore
+      setAccountsError('')
+    } catch (err) {
+      setAccountsError((err as Error)?.message || 'lỗi kết nối backend')
     }
   }, [])
 
@@ -304,7 +307,25 @@ export function PippitSection() {
             </form>
           )}
 
-          {accounts.length === 0 ? (
+          {accountsError ? (
+            <div
+              role="alert"
+              style={{
+                padding: '16px',
+                textAlign: 'center',
+                background: '#fef2f2',
+                borderRadius: 8,
+                border: '1px solid #fecaca',
+                color: '#b91c1c',
+                fontSize: 12,
+              }}
+            >
+              Không tải được danh sách tài khoản Pippit: {accountsError}{' '}
+              <button type="button" onClick={() => loadPippitAccounts()} style={{ textDecoration: 'underline', fontWeight: 600 }}>
+                Thử lại
+              </button>
+            </div>
+          ) : accounts.length === 0 ? (
             <div
               style={{
                 padding: '24px 16px',

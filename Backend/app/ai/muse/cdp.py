@@ -17,6 +17,10 @@ _ids = itertools.count(1)
 
 def browser_info(port: int, timeout: float = 2.0) -> Optional[dict]:
     """/json/version của Chrome (có webSocketDebuggerUrl, User-Agent), None nếu cổng không sống."""
+    from app.core.chrome import port_listening
+
+    if not port_listening(port):  # cổng đóng: trả lời ngay thay vì chờ hết timeout (Windows ~2 s / lần)
+        return None
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))

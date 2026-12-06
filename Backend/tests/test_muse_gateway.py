@@ -179,7 +179,10 @@ def test_event_resources_and_reply_detection():
     assert res == [{"path": vid["path"], "kind": "video", "mime": "video/mp4"}]
     assert g.guess_media_kind(res[0]) == "video"
     assert g.is_reply(_ev(23, text="xong"), 22)
-    assert not g.is_reply(_ev(23, text="xong", reply_to="m1"), 22)  # tin chủ động
+    push = _ev(23, text="xong", reply_to="m1")
+    push["payload"]["message_id"] = "m1"
+    assert not g.is_reply(push, 22)  # tin chủ động: reply_to trỏ về chính nó
+    assert g.is_reply(_ev(23, text="đã sửa ánh sáng", reply_to="m0"), 22)  # trả lời trích tin khác vẫn là trả lời
     assert not g.is_reply(_ev(23, text="đang viết", status=None), 22)
     assert not g.is_reply(_ev(20, text="cũ"), 22)
     assert g.media_path(vid) == "/media/raw/workspace/imagine_media/x.mp4"

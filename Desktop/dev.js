@@ -379,21 +379,40 @@ async function fetchActiveFlowJobs(port) {
   } catch { return [] }
 }
 
-/** Chờ tới khi không còn job Flow nào đang chạy (báo một lần, báo lại khi số job đổi). */
+// Muse Studio: lượt gửi Muse đang chờ trả kết quả (backend muse_studio/service.active_jobs). Restart giữa chừng không
+// mất lượt (bấm "Đọc lại" là lấy về) nhưng ngắt mọi dự án đang chạy song song cùng lúc.
+const MUSE_ACTIVE_PATH = '/api/muse-studio/active'
+
+/** Các lượt Muse Studio đang chạy trong phản hồi /api/muse-studio/active (thuần, có test). */
+function activeMuseJobs(data) {
+  const jobs = data && Array.isArray(data.jobs) ? data.jobs : []
+  return jobs.filter(j => j && j.project_id).map(j => ({ job_id: `muse:${j.project_id}` }))
+}
+
+async function fetchActiveMuseJobs(port) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}${MUSE_ACTIVE_PATH}`, { signal: AbortSignal.timeout(3000) })
+    if (!res.ok) return []
+    return activeMuseJobs(await res.json())
+  } catch { return [] }
+}
+
+/** Chờ tới khi không còn job Flow / lượt Muse Studio nào đang chạy (báo một lần, báo lại khi số job đổi). */
 async function waitFlowIdle(target) {
   if (OPT.restartDuringJobs || !target.port) return
   let lastCount = 0
   for (;;) {
     if (shuttingDown) return
-    const active = await fetchActiveFlowJobs(target.port)
+    const [flow, muse] = await Promise.all([fetchActiveFlowJobs(target.port), fetchActiveMuseJobs(target.port)])
+    const active = [...flow, ...muse]
     if (!active.length) {
-      if (lastCount) dev('hết job Flow đang chạy → restart backend.')
+      if (lastCount) dev('hết job Flow / lượt Muse đang chạy → restart backend.')
       return
     }
     if (active.length !== lastCount) {
-      warn(`HOÃN restart backend: còn ${active.length} job Flow đang chạy (${active.map(j => j.job_id).join(', ')}). `
-        + 'Restart bây giờ sẽ ngắt job mà Flow có thể đã trừ credit. Sẽ tự restart khi job xong '
-        + '(bỏ qua: chạy lại với --restart-during-jobs).')
+      warn(`HOÃN restart backend: còn ${flow.length} job Flow + ${muse.length} lượt Muse Studio đang chạy `
+        + `(${active.map(j => j.job_id).join(', ')}). Restart bây giờ sẽ ngắt chúng (job Flow có thể đã trừ credit). `
+        + 'Sẽ tự restart khi xong (bỏ qua: chạy lại với --restart-during-jobs).')
       lastCount = active.length
     }
     await new Promise(r => setTimeout(r, 10000))
@@ -438,7 +457,7 @@ function watchBackend(target) {
 }
 
 if (require.main !== module) {
-  module.exports = { collectVictims, isManagedChild, looksOurs, isBackendSource, createChangeFilter, listBackendSources, activeFlowJobs, fetchActiveFlowJobs, ACTIVE_FLOW_STATUSES, PROTECTED, SPAWNED }
+  module.exports = { collectVictims, isManagedChild, looksOurs, isBackendSource, createChangeFilter, listBackendSources, activeFlowJobs, fetchActiveFlowJobs, ACTIVE_FLOW_STATUSES, activeMuseJobs, MUSE_ACTIVE_PATH, PROTECTED, SPAWNED }
 } else {
 process.on('SIGINT', () => shutdown('Ctrl+C'))
 process.on('SIGTERM', () => shutdown('SIGTERM'))

@@ -19,6 +19,7 @@
     "e2e:down": "node scripts/e2e/isolated.mjs down",
     "e2e:status": "node scripts/e2e/isolated.mjs status",
     "e2e:muse-cut": "node scripts/e2e/muse-cut.e2e.mjs",
+    "e2e:muse-studio": "node scripts/e2e/muse-studio.e2e.mjs",
     "e2e:path-dialogs": "node scripts/e2e/path-dialogs.e2e.mjs",
     "e2e:gemini-fresh-install": "node scripts/e2e/gemini-fresh-install.e2e.mjs",
     "test": "node --experimental-strip-types --test src/features/workflow/__tests__/*.test.ts src/features/workflow/__tests__/*.test.mjs",

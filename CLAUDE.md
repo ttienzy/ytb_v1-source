@@ -31,7 +31,7 @@ npm run start:stable --prefix Desktop   # no backend auto-restart on .py edits (
 npm run stop --prefix Desktop           # clean up leftover dev processes
 npm test --prefix Desktop               # tests for dev.js process-kill logic
 ```
-`dev.js` flags: `--reuse`, `--keep-services`, `--no-reload`, `--force`, `--only=backend,voice,frontend`, `--restart-during-jobs` (by default a `.py` edit does NOT restart the backend while Flow jobs are running — it waits, because a restart interrupts jobs Flow may already have charged for). Every `npm start` boots a *fresh* backend (orphaned uvicorn `--reload` workers on Windows otherwise keep serving old code).
+`dev.js` flags: `--reuse`, `--keep-services`, `--no-reload`, `--force`, `--only=backend,voice,frontend`, `--restart-during-jobs` (by default a `.py` edit does NOT restart the backend while Flow jobs or Muse Studio turns are running — it waits, because a restart interrupts jobs Flow may already have charged for and every parallel Muse turn). Every `npm start` boots a *fresh* backend (orphaned uvicorn `--reload` workers on Windows otherwise keep serving old code).
 
 **Backend** (`Backend/`, venv at `Backend/.venv`):
 ```powershell

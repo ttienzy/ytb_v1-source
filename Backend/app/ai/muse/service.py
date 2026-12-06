@@ -7,7 +7,6 @@
 """
 import os
 import shutil
-import socket
 import subprocess
 import threading
 import time
@@ -15,7 +14,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Any, Optional
@@ -25,9 +24,11 @@ from app.core.storage import read_config, write_config, mark_saved
 from app.ai.muse import cdp
 from app.ai.muse.accounts import MuseAccountStore
 from app.ai.muse.gateway import (
+    ChatResult,
     MuseAuthError,
     MuseGateway,
     auth_check,
+    collect_events,
     guess_media_kind,
     node_id_for,
     wait_for_result,
@@ -70,6 +71,31 @@ NOT_LOGGED_MARK = "[Chưa đăng nhập Muse]"
 MIN_VIDEO_TIMEOUT = 600
 # Agent trả lời chữ (hỏi lại / từ chối) mà im lặng chừng này giây không có video -> trả kết quả.
 REPLY_GRACE = 180
+# Lượt trong Side Chat của Muse Studio: chờ chat im lặng chừng này giây sau khi đã có video (mặc định).
+SESSION_TURN_SETTLE = 20
+# Đọc lại từ chat: số sự kiện gần nhất lấy về.
+SYNC_HISTORY_LIMIT = 50
+
+
+@dataclass
+class SessionTurnResult:
+    """Kết quả một lượt trong Side Chat cố định (gửi mới hoặc chỉ đọc lại)."""
+
+    ok: bool
+    account_id: str
+    account_label: str = ""
+    session_id: Optional[str] = None
+    baseline_seq: int = 0
+    last_seq: int = 0
+    # đã gửi prompt tới Muse chưa (False = lỗi trước khi gửi, hoặc lượt chỉ đọc lại)
+    sent: bool = False
+    timed_out: bool = False
+    error: Optional[str] = None
+    reply_items: list = field(default_factory=list)  # [{seq, message_id, text}]
+    # video đã tải: [{local_path, filename, sandbox_path, seq, message_id, label, file_size}] theo thứ tự Muse trả
+    files: list = field(default_factory=list)
+    # video Muse đã nhắc tới nhưng tải lỗi (đọc lại từ chat sau sẽ tải tiếp): [{sandbox_path, error}]
+    failed_downloads: list = field(default_factory=list)
 
 
 @dataclass
@@ -93,9 +119,9 @@ class MuseTarget:
 
 
 def _port_in_use(port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.settimeout(0.5)
-        return s.connect_ex(("127.0.0.1", port)) == 0
+    from app.core.chrome import port_listening
+
+    return port_listening(port)
 
 
 class MuseService:
@@ -105,6 +131,9 @@ class MuseService:
         self.executable = Path(settings.chrome_executable).resolve()
         self._locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
+        # Số lượt Side Chat (Muse Studio) đang chạy trên mỗi tài khoản. Một tài khoản chạy được nhiều Side Chat
+        # cùng lúc nên lượt Side Chat KHÔNG giữ khóa độc quyền; chỉ đăng nhập lại / kiểm tra / xóa phải chờ hết lượt.
+        self._session_counts: dict[str, int] = {}
 
     # ------------------------------------------------------------------ cấu hình
 
@@ -157,7 +186,41 @@ class MuseService:
 
     def _busy_keys(self) -> list[str]:
         with self._locks_guard:
-            return [k for k, lk in self._locks.items() if lk.locked()]
+            keys = {k for k, lk in self._locks.items() if lk.locked()}
+            keys |= {k for k, n in self._session_counts.items() if n > 0}
+            return list(keys)
+
+    def _acquire_exclusive(self, key: str) -> bool:
+        """Khóa độc quyền (không chờ) cho việc đụng phiên đăng nhập; từ chối khi còn lượt Side Chat đang chạy."""
+        lock = self._lock_for(key)
+        if not lock.acquire(blocking=False):
+            return False
+        with self._locks_guard:
+            busy = self._session_counts.get(key, 0) > 0
+        if busy:
+            lock.release()
+            return False
+        return True
+
+    def _session_enter(self, key: str, timeout: float = 120) -> bool:
+        """Bắt đầu một lượt Side Chat: chờ việc độc quyền (đăng nhập lại…) xong, rồi chạy song song với lượt khác."""
+        lock = self._lock_for(key)
+        if not lock.acquire(timeout=timeout):
+            return False
+        try:
+            with self._locks_guard:
+                self._session_counts[key] = self._session_counts.get(key, 0) + 1
+        finally:
+            lock.release()
+        return True
+
+    def _session_exit(self, key: str) -> None:
+        with self._locks_guard:
+            n = self._session_counts.get(key, 0) - 1
+            if n > 0:
+                self._session_counts[key] = n
+            else:
+                self._session_counts.pop(key, None)
 
     @staticmethod
     def _account_target(acc: dict) -> MuseTarget:
@@ -365,7 +428,7 @@ class MuseService:
             new_profile = True
 
         lock = self._lock_for(target.key)
-        if not lock.acquire(blocking=False):
+        if not self._acquire_exclusive(target.key):
             raise RuntimeError("Tài khoản này đang chạy một việc khác (tạo video / kiểm tra). Chờ xong rồi thử lại.")
         try:
             proc = None
@@ -436,7 +499,7 @@ class MuseService:
         acc = self._get_account_or_raise(account_id)
         target = self._account_target(acc)
         lock = self._lock_for(target.key)
-        if not lock.acquire(blocking=False):
+        if not self._acquire_exclusive(target.key):
             raise RuntimeError("Tài khoản đang chạy job, chưa kiểm tra được. Chờ job xong rồi thử lại.")
         try:
             res: Dict[str, Any]
@@ -491,7 +554,7 @@ class MuseService:
         store = self.get_store()
         acc = self._get_account_or_raise(account_id)
         lock = self._lock_for(account_id)
-        if not lock.acquire(blocking=False):
+        if not self._acquire_exclusive(account_id):
             raise RuntimeError("Tài khoản đang chạy job, không xóa được lúc này.")
         try:
             port = int(acc.get("cdp_port") or 0)
@@ -850,6 +913,242 @@ class MuseService:
             return fail(f"Lỗi khi chờ / tải {noun} Muse: {e}. Prompt ĐÃ được gửi — đừng gửi lại.")
         finally:
             gw.close()
+
+    # ------------------------------------------------------------------ Side Chat cố định (Muse Studio)
+
+    def _session_account(self, account_id: str) -> MuseTarget:
+        """Tài khoản GHIM của dự án — không bao giờ xoay vòng sang tài khoản khác."""
+        if not account_id:
+            raise ValueError("Dự án chưa gắn tài khoản Muse — chọn một tài khoản ở đầu trang.")
+        return self._account_target(self._get_account_or_raise(account_id))
+
+    def _run_on_account(self, account_id: str, work: Callable[[MuseTarget], SessionTurnResult]) -> SessionTurnResult:
+        try:
+            target = self._session_account(account_id)
+        except ValueError as e:
+            return SessionTurnResult(ok=False, account_id=account_id or "", error=str(e))
+        if not self._session_enter(target.key):
+            return SessionTurnResult(ok=False, account_id=target.account_id, account_label=target.label,
+                                     error=f"Tài khoản “{target.label}” đang được đăng nhập lại / kiểm tra — thử lại sau ít phút.")
+        try:
+            target.account = self.get_store().get_account(target.account_id) or target.account
+            res = work(target)
+        finally:
+            self._session_exit(target.key)
+        res.account_id, res.account_label = target.account_id, target.label
+        if res.ok:
+            self.get_store().touch(target.account_id)
+        elif res.error and res.error.startswith(NOT_LOGGED_MARK):
+            self.get_store().set_status(target.account_id, "error", NOT_LOGGED_MSG)
+        return res
+
+    def _download_session_videos(self, gw: MuseGateway, chat: ChatResult, res: SessionTurnResult, *,
+                                 file_prefix: Optional[str], known: set[str], chat_title: str, prompt: str,
+                                 account_label: str) -> None:
+        """Tải MỌI video sau baseline (theo thứ tự Muse trả) mà máy chưa có; ghi sidecar cho Thư Viện Video."""
+        videos = [r for r in chat.resources if guess_media_kind(r) == "video" and r["path"] not in known]
+        if not videos:
+            return
+        download_dir = self.get_download_dir()
+        prefix = self._safe_prefix(file_prefix, "muse_studio")
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        for idx, item in enumerate(videos, start=1):
+            dest = download_dir / f"{prefix}_{stamp}_{idx:02d}_{uuid.uuid4().hex[:4]}.mp4"
+            try:
+                size = gw.download(item, str(dest))
+            except MuseAuthError:
+                raise
+            except Exception as e:
+                res.failed_downloads.append({"sandbox_path": item["path"], "error": str(e)[:300]})
+                continue
+            self._sidecar(dest, chat_title, prompt, res.session_id, account_label)
+            res.files.append({
+                "local_path": str(dest),
+                "filename": dest.name,
+                "sandbox_path": item["path"],
+                "seq": item.get("seq") or 0,
+                "message_id": item.get("message_id") or "",
+                "label": item.get("label") or "",
+                "file_size": size,
+            })
+
+    @staticmethod
+    def _sidecar(dest: Path, chat_title: str, prompt: str, session_id: Optional[str], account_label: str) -> None:
+        try:
+            from app.workflow.muse_finish import write_sidecar
+
+            write_sidecar(dest, {
+                "prompt": prompt[:4000],
+                "chat_title": chat_title,
+                "session_id": session_id or "",
+                "account_label": account_label,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            })
+        except Exception:
+            pass
+
+    def send_session_turn(
+        self,
+        account_id: str,
+        session_id: Optional[str],
+        prompt: str,
+        *,
+        media_paths: Optional[list[str]] = None,
+        in_reply_to: Optional[str] = None,
+        chat_title: Optional[str] = None,
+        file_prefix: Optional[str] = None,
+        timeout_seconds: Optional[int] = None,
+        adaptive_settle: Optional[Callable[[ChatResult], float]] = None,
+        known_sandbox_paths: Optional[set[str]] = None,
+        on_dispatch: Optional[Callable[[dict], None]] = None,
+        on_progress: Optional[Callable[[str], None]] = None,
+    ) -> SessionTurnResult:
+        """Gửi ĐÚNG MỘT tin vào Side Chat cố định của dự án rồi chờ và tải mọi video Muse trả.
+
+        - `session_id=None`: tạo Side Chat mới (tên `chat_title`); KHÔNG BAO GIỜ gửi vào chat chính.
+        - `on_dispatch({account, session, baseline})` chạy TRƯỚC khi gửi (để bên gọi ghi biên nhận); nó lỗi thì
+          không gửi.
+        - Đã gửi thì không bao giờ gửi lại: rớt mạng chỉ kết nối lại để đọc tiếp; hết giờ thì trả `timed_out`
+          để người dùng bấm "Đọc lại kết quả từ chat".
+        """
+        text = (prompt or "").strip()
+        if not text:
+            return SessionTurnResult(ok=False, account_id=account_id or "", error="Prompt không được để trống.")
+        media = [str(Path(p).resolve()) for p in (media_paths or []) if p and os.path.exists(p)]
+        title = (chat_title or f"CreatorFlow · {text[:40]}")[:80]
+        known = set(known_sandbox_paths or ())
+
+        def work(target: MuseTarget) -> SessionTurnResult:
+            acc = target.account
+            res = SessionTurnResult(ok=False, account_id=target.account_id, session_id=session_id)
+            timeout_sec = timeout_seconds or max(int(self.get_config().get("timeout_seconds") or 0), MIN_VIDEO_TIMEOUT)
+            start = time.time()
+            try:
+                gw = self._connect(acc)
+            except MuseAuthError as e:
+                res.error = f"{NOT_LOGGED_MARK} {e}"
+                return res
+            except Exception as e:
+                res.error = f"Không kết nối được Muse: {e}"
+                return res
+            try:
+                try:
+                    if on_progress:
+                        on_progress("Đã kết nối VM Muse, đang chuẩn bị gửi…")
+                    sid = session_id or gw.start_session(title=title)
+                    res.session_id = sid
+                    history = gw.history(sid, limit=1)
+                    res.baseline_seq = res.last_seq = max([e.get("seq") or 0 for e in history] or [0])
+                    items = [{"type": "text", "text": text}] + gw.attachment_items(media)
+                    if on_dispatch:
+                        on_dispatch({"account": target.account_id, "session": sid, "baseline": res.baseline_seq})
+                    gw.send_items(items, node_id_for(gw.viewer_id), sid, in_reply_to=in_reply_to or None)
+                    res.sent = True
+                except MuseAuthError as e:
+                    res.error = f"{NOT_LOGGED_MARK} {e}"
+                    return res
+                except Exception as e:
+                    res.error = f"Lỗi khi gửi tới Muse: {e}"
+                    return res
+
+                # --- đã gửi: từ đây chỉ chờ + đọc lại, không gửi lại ---
+                if on_progress:
+                    on_progress("Đã gửi — đang chờ Muse tạo video…")
+                chat: Optional[ChatResult] = None
+                reconnects = 0
+                while chat is None:
+                    remaining = timeout_sec - (time.time() - start)
+                    if remaining <= 0:
+                        break
+                    try:
+                        chat = wait_for_result(
+                            gw, res.session_id, res.baseline_seq, want={"video"}, timeout=remaining,
+                            settle=SESSION_TURN_SETTLE, reply_grace=REPLY_GRACE,
+                            adaptive_settle=adaptive_settle, on_progress=on_progress,
+                        )
+                    except MuseAuthError:
+                        raise
+                    except Exception:
+                        reconnects += 1
+                        gw.close()
+                        if reconnects > 3:
+                            res.error = ("Mất kết nối tới Muse nhiều lần khi đang chờ. Prompt ĐÃ được gửi — "
+                                         "bấm “Đọc lại kết quả từ chat”, đừng gửi lại.")
+                            return res
+                        time.sleep(3)
+                        gw = self._connect(acc)
+                if chat is None:
+                    res.timed_out = True
+                    res.error = (f"Muse chưa xong sau {timeout_sec} giây. Prompt ĐÃ được gửi — bấm “Đọc lại kết "
+                                 "quả từ chat” sau, đừng gửi lại.")
+                    return res
+                res.timed_out = chat.timed_out
+                res.last_seq = chat.last_seq
+                res.reply_items = list(chat.reply_items)
+                self._download_session_videos(gw, chat, res, file_prefix=file_prefix, known=known,
+                                              chat_title=title, prompt=text, account_label=target.label)
+                res.ok = True
+                if res.timed_out and not res.files and not res.reply_items:
+                    res.error = (f"Muse chưa trả gì sau {timeout_sec} giây. Prompt ĐÃ được gửi — bấm “Đọc lại "
+                                 "kết quả từ chat” sau, đừng gửi lại.")
+                return res
+            except MuseAuthError as e:
+                res.error = f"{NOT_LOGGED_MARK} {e}"
+                return res
+            except Exception as e:
+                res.error = f"Lỗi khi chờ / tải video Muse: {e}. Prompt ĐÃ được gửi — bấm “Đọc lại kết quả từ chat”."
+                return res
+            finally:
+                gw.close()
+
+        return self._run_on_account(account_id, work)
+
+    def sync_session_turn(
+        self,
+        account_id: str,
+        session_id: str,
+        after_seq: int,
+        *,
+        file_prefix: Optional[str] = None,
+        known_sandbox_paths: Optional[set[str]] = None,
+        chat_title: str = "",
+    ) -> SessionTurnResult:
+        """Đọc lại Side Chat sau `after_seq` và tải các video máy chưa có. TUYỆT ĐỐI không gửi gì tới Muse."""
+        if not session_id:
+            return SessionTurnResult(ok=False, account_id=account_id or "",
+                                     error="Dự án chưa có Side Chat Muse — chưa gửi lượt nào.")
+        known = set(known_sandbox_paths or ())
+
+        def work(target: MuseTarget) -> SessionTurnResult:
+            res = SessionTurnResult(ok=False, account_id=target.account_id, session_id=session_id,
+                                    baseline_seq=after_seq, last_seq=after_seq)
+            try:
+                gw = self._connect(target.account)
+            except MuseAuthError as e:
+                res.error = f"{NOT_LOGGED_MARK} {e}"
+                return res
+            except Exception as e:
+                res.error = f"Không kết nối được Muse: {e}"
+                return res
+            try:
+                chat = collect_events(gw.history(session_id, limit=SYNC_HISTORY_LIMIT), after_seq,
+                                      ChatResult(session_id=session_id, baseline_seq=after_seq, last_seq=after_seq))
+                res.last_seq = chat.last_seq
+                res.reply_items = list(chat.reply_items)
+                self._download_session_videos(gw, chat, res, file_prefix=file_prefix, known=known,
+                                              chat_title=chat_title, prompt="", account_label=target.label)
+                res.ok = True
+                return res
+            except MuseAuthError as e:
+                res.error = f"{NOT_LOGGED_MARK} {e}"
+                return res
+            except Exception as e:
+                res.error = f"Lỗi khi đọc lại chat Muse: {e}"
+                return res
+            finally:
+                gw.close()
+
+        return self._run_on_account(account_id, work)
 
     # ------------------------------------------------------------------ thư mục & lịch sử
 

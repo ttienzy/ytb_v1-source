@@ -154,3 +154,32 @@ def test_settings_drop_old_chrome_keys_and_enforce_min_timeout(service, monkeypa
     res = service.update_config(MuseSettingsPayload(download_dir="D:/x", timeout_seconds=120, default_prompt_prefix=" cinematic "))
     assert res.timeout_seconds == 600 and res.download_dir == "D:/x" and res.default_prompt_prefix == "cinematic"
     assert not {"app_url", "cdp_port", "auto_download", "is_connected"} & set(saved["muse"])
+
+
+def test_concurrent_writes_from_separate_store_instances_do_not_lose_updates(tmp_path):
+    """Muse Studio chạy song song nhiều lượt: mỗi lượt tạo MuseAccountStore riêng (get_store()) rồi ghi
+    cookie / last_used. Khóa phải dùng chung theo FILE, không theo đối tượng — nếu không, ghi đè mất dữ liệu
+    hoặc hai luồng tranh nhau file .tmp (PermissionError trên Windows)."""
+    import threading
+
+    base = MuseAccountStore(tmp_path)
+    ids = [_add(base, tmp_path, str(100 + i))["id"] for i in range(4)]
+    errors: list[BaseException] = []
+
+    def worker(acc_id: str) -> None:
+        try:
+            for n in range(40):
+                MuseAccountStore(tmp_path).update_account(acc_id, label=f"{acc_id}-{n}")
+                MuseAccountStore(tmp_path).touch(acc_id)
+        except BaseException as e:  # pragma: no cover - chỉ để báo lỗi
+            errors.append(e)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in ids]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors, errors[:1]
+    final = {a["id"]: a for a in MuseAccountStore(tmp_path).list_raw()}
+    assert sorted(final) == sorted(ids)
+    assert all(final[i]["label"] == f"{i}-39" for i in ids), {i: final[i]["label"] for i in ids}

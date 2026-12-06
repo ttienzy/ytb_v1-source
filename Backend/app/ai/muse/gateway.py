@@ -606,11 +606,19 @@ class MuseGateway:
     def send_text(self, text: str, node_id: str, session_id: Optional[str] = None) -> int:
         return self.send_items([{"type": "text", "text": text}], node_id, session_id)
 
-    def send_items(self, items: list[dict], node_id: str, session_id: Optional[str] = None) -> int:
-        """Gửi một tin nhắn (chữ + đính kèm) — đúng body `chat.stream` của web client."""
+    def send_items(
+        self, items: list[dict], node_id: str, session_id: Optional[str] = None, in_reply_to: Optional[str] = None
+    ) -> int:
+        """Gửi một tin nhắn (chữ + đính kèm) — đúng body `chat.stream` của web client.
+
+        `in_reply_to` = `message_id` của tin được trích dẫn (vd. tin chứa video cần sửa). Muse ghi quan hệ này
+        vào sự kiện `message.user` dưới dạng `reply_to_message_id` (muse-cli docs/PROTOCOL.md, kiểm chứng 2026-12-06).
+        """
         body: dict[str, Any] = {"items": items, "node_id": node_id, "capabilities": {}}
         if session_id:
             body["session_id"] = session_id
+        if in_reply_to:
+            body["in_reply_to"] = in_reply_to
         return self.open("chat.stream", body=body)
 
     def upload_file(self, local_path: str, remote_path: str, timeout: float = 120) -> None:
@@ -713,12 +721,23 @@ def event_text(ev: dict) -> str:
     return p.get("display_text") or p.get("content") or ""
 
 
+def event_message_id(ev: dict) -> str:
+    """`message_id` của một sự kiện chat (dùng làm `in_reply_to` khi trích dẫn tin đó)."""
+    p = _payload(ev)
+    return str(p.get("message_id") or ev.get("message_id") or "")
+
+
 def is_reply(ev: dict, baseline: int) -> bool:
-    """Trả lời thật của agent (không phải tin chủ động / tin nền) mới hơn baseline và đã viết xong."""
+    """Trả lời thật của agent (không phải tin chủ động / tin nền) mới hơn baseline và đã viết xong.
+
+    Tin chủ động (push nền) có `reply_to_message_id` trỏ về CHÍNH nó; trả lời thật để trống hoặc trích một tin
+    khác (vd. khi người dùng gửi kèm `in_reply_to`).
+    """
     if ev.get("event_name") != "message.assistant" or (ev.get("seq") or 0) <= baseline:
         return False
     p = _payload(ev)
-    if ev.get("reply_to_message_id") or p.get("reply_to_message_id"):
+    target = ev.get("reply_to_message_id") or p.get("reply_to_message_id")
+    if target and target == event_message_id(ev):
         return False
     return bool(event_text(ev)) and bool(p.get("status"))
 
@@ -777,8 +796,37 @@ class ChatResult:
     # mọi câu trả lời chữ của agent sau baseline, theo thứ tự (bài dài có thể tách nhiều tin)
     reply_texts: list[str] = field(default_factory=list)
     events: list[dict] = field(default_factory=list)
+    # mỗi file kèm `seq` + `message_id` của sự kiện đầu tiên nhắc tới nó (để trích dẫn sửa đúng clip)
     resources: list[dict] = field(default_factory=list)
     timed_out: bool = False
+    # seq lớn nhất đã thấy sau baseline (= baseline nếu chưa có gì)
+    last_seq: int = 0
+    # câu trả lời chữ kèm vị trí: [{seq, message_id, text}]
+    reply_items: list[dict] = field(default_factory=list)
+
+
+def collect_events(events: Iterable[dict], baseline: int, result: ChatResult) -> ChatResult:
+    """Gom sự kiện có seq > baseline vào `result` (file, câu trả lời chữ, seq cuối). Hàm thuần."""
+    new = sorted((e for e in events if (e.get("seq") or 0) > baseline), key=lambda e: e.get("seq") or 0)
+    result.events = new
+    result.last_seq = max([e.get("seq") or 0 for e in new] or [baseline])
+    res: dict[str, dict] = {}
+    texts: list[str] = []
+    items: list[dict] = []
+    for ev in new:
+        seq, mid = ev.get("seq") or 0, event_message_id(ev)
+        for r in event_resources(ev):
+            if r["path"] not in res:
+                res[r["path"]] = {**r, "seq": seq, "message_id": mid}
+        if is_reply(ev, baseline):
+            text = event_text(ev)
+            texts.append(text)
+            items.append({"seq": seq, "message_id": mid, "text": text})
+    result.reply_texts = texts
+    result.reply_items = items
+    result.reply_text = texts[-1] if texts else ""
+    result.resources = list(res.values())
+    return result
 
 
 REJECT_KEYWORDS = (
@@ -811,14 +859,17 @@ def wait_for_result(
     reply_grace: Optional[float] = None,
     on_progress: Optional[Callable[[str], None]] = None,
     text_ready: Optional[Callable[[ChatResult], bool]] = None,
+    adaptive_settle: Optional[Callable[[ChatResult], float]] = None,
 ) -> ChatResult:
     """Đọc lại lịch sử chat tới khi có media mong muốn và luồng chat im lặng `settle` giây.
 
     Media tới thành sự kiện riêng, sau câu trả lời chữ (ảnh ~20 s, video lâu hơn).
     Nếu agent đã trả lời chữ mà không có media, vẫn chờ tới hết `timeout` (trừ khi bot từ chối/báo lỗi).
+    `adaptive_settle(result)` (tùy chọn) tính lại số giây im lặng cần chờ sau mỗi lần đọc — vd. Muse báo đang ráp
+    bản gộp thì chờ lâu hơn. Không truyền = giữ `settle` cố định như cũ.
     """
     want = set(want)
-    result = ChatResult(session_id=session_id, baseline_seq=baseline)
+    result = ChatResult(session_id=session_id, baseline_seq=baseline, last_seq=baseline)
     deadline = time.time() + timeout
     last_seq = baseline
     quiet_since = time.time()
@@ -828,21 +879,12 @@ def wait_for_result(
             evs = gw.history(session_id, limit=30)
         except (MuseGatewayError, TimeoutError):
             continue
-        new = [e for e in evs if (e.get("seq") or 0) > baseline]
-        top = max([e.get("seq") or 0 for e in new] or [baseline])
-        if top > last_seq:
-            last_seq, quiet_since = top, time.time()
-        result.events = new
-        res: dict[str, dict] = {}
-        texts: list[str] = []
-        for ev in sorted(new, key=lambda e: e.get("seq") or 0):
-            for r in event_resources(ev):
-                res.setdefault(r["path"], r)
-            if is_reply(ev, baseline):
-                result.reply_text = event_text(ev)
-                texts.append(result.reply_text)
-        result.reply_texts = texts
-        result.resources = list(res.values())
+        collect_events(evs, baseline, result)
+        new = result.events
+        if result.last_seq > last_seq:
+            last_seq, quiet_since = result.last_seq, time.time()
+        if adaptive_settle:
+            settle = adaptive_settle(result)
         have_media = any(guess_media_kind(r) in want for r in result.resources)
 
         # Thông báo tiến trình hoặc tin nhắn của Muse ra bên ngoài theo thời gian thực

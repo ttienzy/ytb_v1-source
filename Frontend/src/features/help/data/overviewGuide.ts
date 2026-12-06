@@ -61,7 +61,7 @@ export const overviewGuide: HelpGuide = {
       goal: 'Tạo video bằng Meta Muse bằng tài khoản Muse đã đăng nhập.',
       steps: [
         { page: 'Cài đặt', note: 'Tab Muse AI (Meta): thêm tài khoản Muse và đăng nhập một lần.' },
-        { page: 'Muse Studio', note: 'Chọn tài khoản (hoặc Tự động), viết prompt và tạo video.' },
+        { page: 'Muse Studio', note: 'Tạo dự án, nhờ GPT lên kịch bản rồi gửi từng đoạn sang Muse trong một Side Chat cố định.' },
         { page: 'Video', note: 'Đưa clip vào kho để chỉnh hoặc gộp.' },
       ],
     },

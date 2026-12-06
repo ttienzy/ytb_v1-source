@@ -86,14 +86,17 @@ export function MailTmSection({
     }
   }, [])
 
+  // Lỗi tải KHÁC danh sách rỗng: lỗi mà hiện "Chưa có tài khoản" sẽ làm người dùng tưởng mất tài khoản.
+  const [accountsError, setAccountsError] = useState('')
   const loadAccounts = useCallback(async () => {
     try {
       const res = await fetch(`${API_URL}/api/mailtm/accounts`)
-      if (!res.ok) throw new Error()
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const data: MailAccount[] = await res.json()
       setAccounts(data)
-    } catch {
-      // ignore
+      setAccountsError('')
+    } catch (err) {
+      setAccountsError((err as Error)?.message || 'lỗi kết nối backend')
     }
   }, [])
 
@@ -510,7 +513,25 @@ export function MailTmSection({
             </button>
           </div>
 
-          {accounts.length === 0 ? (
+          {accountsError ? (
+            <div
+              role="alert"
+              style={{
+                padding: '16px',
+                textAlign: 'center',
+                background: '#fef2f2',
+                borderRadius: 8,
+                border: '1px solid #fecaca',
+                color: '#b91c1c',
+                fontSize: 12,
+              }}
+            >
+              Không tải được danh sách tài khoản Mail.tm: {accountsError}{' '}
+              <button type="button" onClick={() => loadAccounts()} style={{ textDecoration: 'underline', fontWeight: 600 }}>
+                Thử lại
+              </button>
+            </div>
+          ) : accounts.length === 0 ? (
             <div
               style={{
                 padding: '24px 16px',

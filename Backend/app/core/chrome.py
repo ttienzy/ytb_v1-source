@@ -57,12 +57,28 @@ def close_chrome_gracefully(browser, proc: subprocess.Popen | None, wait_seconds
     return exited
 
 
+def port_listening(port: int, host: str = "127.0.0.1") -> bool:
+    """Có tiến trình nào đang giữ cổng `port` không — trả lời ngay.
+
+    Trên Windows, connect() tới cổng localhost không ai nghe mất ~2 s mới bị từ chối (đo 2026-12-06: 2,0 s), nên dò
+    bằng connect / urlopen làm mỗi lần hỏi "Chrome có đang mở không" tốn trọn timeout. bind() thử thì trả lời tức thì:
+    bind được = không ai giữ cổng. Bind không được (đang nghe, TIME_WAIT…) thì người gọi mới dò thật bằng HTTP.
+    """
+    if not port:
+        return False
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        try:
+            s.bind((host, port))
+        except OSError:
+            return True
+        return False
+
+
 def find_free_cdp_port(start_port: int, span: int = 40) -> int:
     """Một cổng còn trống để làm remote debugging port cho Chrome (tìm từ `start_port`)."""
     for port in range(start_port, start_port + span):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            if s.connect_ex(("127.0.0.1", port)) != 0:
-                return port
+        if not port_listening(port):
+            return port
     return start_port
 
 
@@ -70,6 +86,9 @@ def wait_for_cdp(port: int, max_wait: float = 15.0) -> bool:
     """Chờ Chrome khởi động xong và mở giao diện DevTools Protocol."""
     deadline = time.time() + max_wait
     while time.time() < deadline:
+        if not port_listening(port):  # Chrome chưa mở cổng: đừng tốn trọn timeout của urlopen
+            time.sleep(0.2)
+            continue
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1.0) as resp:
                 if resp.status == 200:
