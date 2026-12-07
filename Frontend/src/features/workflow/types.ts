@@ -89,6 +89,8 @@ export interface GeminiAnalysisNodeData {
   prompt?: string
   connectedImages?: (string | null)[]
   isConnectedToImages?: boolean
+  /** Đã nối dây từ khối Ảnh Sản Phẩm (dù chưa có ảnh) */
+  hasImageWire?: boolean
   isAnalyzing?: boolean
   analysisError?: string | null
   /** Lỗi phân tích là lỗi đăng nhập/cookie Gemini (HTTP 401) → node gợi ý "Làm mới tài khoản Gemini". */
@@ -343,47 +345,6 @@ export interface ExportTimelineNodeData {
   onExport?: () => void
   onDelete?: () => void
 }
-
-// -------------------------------------------------------------
-// Multi-Workflow Navigation Tabs
-// -------------------------------------------------------------
-export type WorkflowTabId = 'chaining' | 'motion' | 'muse' | (string & {})
-
-export interface WorkflowTabItem {
-  id: WorkflowTabId
-  title: string
-  shortTitle?: string
-  badge?: string
-  badgeType?: 'new' | 'pro' | 'beta' | 'count'
-  iconName: 'film' | 'crosshair' | 'sparkles' | 'layers' | 'clapperboard'
-  description: string
-}
-
-export const DEFAULT_WORKFLOW_TABS: WorkflowTabItem[] = [
-  {
-    id: 'chaining',
-    title: 'Kịch Bản Liên Hoàn',
-    shortTitle: 'Multi-Clip',
-    iconName: 'film',
-    description: 'Quy trình tự động hóa: Phân tích ảnh, tạo kịch bản bán hàng và kết nối chuỗi phân cảnh liên hoàn với Veo AI',
-  },
-  {
-    id: 'motion',
-    title: 'Motion Control',
-    shortTitle: 'Motion',
-    iconName: 'crosshair',
-    description: 'Video tham chiếu & điều khiển chuyển động: Chuyển giao động tác mẫu từ video sang nhân vật và góc máy mới',
-  },
-  {
-    id: 'muse',
-    title: 'Muse Canvas',
-    shortTitle: 'Muse',
-    iconName: 'clapperboard',
-    badge: 'Mới',
-    badgeType: 'new',
-    description: 'Canvas tạo video/ảnh bằng Meta Muse (kết nối trực tiếp, nhiều tài khoản): cấu hình dùng chung cho các node',
-  },
-]
 
 // -------------------------------------------------------------
 // Motion Control Workflow Types (Google Flow Ingredient Model)

@@ -18,6 +18,7 @@
     "e2e:up": "node scripts/e2e/isolated.mjs up",
     "e2e:down": "node scripts/e2e/isolated.mjs down",
     "e2e:status": "node scripts/e2e/isolated.mjs status",
+    "e2e:canvas-header": "node scripts/e2e/canvas-header.e2e.mjs",
     "e2e:dashboard": "node scripts/e2e/dashboard.e2e.mjs",
     "e2e:muse-cut": "node scripts/e2e/muse-cut.e2e.mjs",
     "e2e:muse-studio": "node scripts/e2e/muse-studio.e2e.mjs",

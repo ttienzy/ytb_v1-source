@@ -1,0 +1,289 @@
+/* Thanh đầu Canvas AI. Class bắt đầu bằng wfh-. Luôn đủ chỗ cho nút chính: thu chữ trước, cùng lắm thì xuống dòng. */
+.wfh {
+  position: relative;
+  z-index: 10;
+  flex-shrink: 0;
+  background: #fff;
+  border-bottom: 1px solid #e2e8f0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 16px;
+}
+
+.wfh-tabs,
+.wfh-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wfh-actions {
+  margin-left: auto;
+}
+
+.wfh-slot {
+  display: contents;
+}
+
+.wfh-tabs {
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: #f1f5f9;
+}
+
+.wfh-tab,
+.wfh-btn,
+.wfh-flow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.wfh-tab {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: none;
+  color: #475569;
+}
+
+.wfh-tab:hover {
+  color: #0f172a;
+}
+
+.wfh-tab[aria-selected='true'] {
+  background: #fff;
+  color: #0f172a;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
+}
+
+.wfh-tab[aria-selected='true'] svg {
+  color: #4f46e5;
+}
+
+.wfh-btn {
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #fff;
+  color: #0f172a;
+}
+
+.wfh-btn:hover:not(:disabled),
+.wfh-btn[aria-pressed='true'],
+.wfh-btn[aria-expanded='true'] {
+  background: #f1f5f9;
+}
+
+.wfh-btn.is-icon {
+  width: 34px;
+  padding: 0;
+}
+
+.wfh-btn.is-primary,
+.wfh .mc-addbar > button.primary {
+  border-color: #4f46e5;
+  background: #4f46e5;
+  color: #fff;
+  font-weight: 600;
+}
+
+.wfh-btn.is-primary:hover:not(:disabled),
+.wfh .mc-addbar > button.primary:hover:not(:disabled) {
+  background: #4338ca;
+}
+
+.wfh-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* Chưa đủ điều kiện chạy: vẫn bấm được để xem còn thiếu gì. */
+.wfh-btn.is-primary[data-blocked='true'] {
+  border-color: #cbd5e1;
+  background: #e2e8f0;
+  color: #475569;
+}
+
+.wfh button:focus-visible {
+  outline: 2px solid #4f46e5;
+  outline-offset: 2px;
+}
+
+/* Trạng thái Flow */
+.wfh-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.wfh-dot.is-running {
+  background: #16a34a;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .wfh-dot.is-running {
+    animation: wfhPulse 1.4s ease-in-out infinite;
+  }
+}
+
+@keyframes wfhPulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.wfh-flow {
+  height: 34px;
+  padding: 0 8px;
+  border-radius: 8px;
+  background: none;
+  color: #64748b;
+}
+
+.wfh-flow:disabled {
+  cursor: default;
+}
+
+.wfh-flow.is-ready {
+  color: #166534;
+}
+
+.wfh-flow.is-off {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.wfh-flow.is-unknown {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+/* Menu thả xuống */
+.wfh-menu {
+  position: relative;
+}
+
+.wfh-menu-list {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  min-width: 220px;
+  padding: 4px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.14);
+}
+
+.wfh-menu-list button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: none;
+  color: #0f172a;
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.wfh-menu-list button:hover:not(:disabled) {
+  background: #f1f5f9;
+}
+
+.wfh-menu-list button:disabled {
+  color: #64748b;
+  cursor: default;
+}
+
+.wfh-menu-list .is-danger:not(:disabled),
+.mc-dialog .wfh-danger {
+  color: #b91c1c;
+}
+
+.wfh-menu-list svg {
+  flex-shrink: 0;
+}
+
+.wfh-menu-list span {
+  flex: 1;
+}
+
+.wfh-menu-list small {
+  display: block;
+  font-size: 12px;
+}
+
+.wfh-menu-list b {
+  color: #475569;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Nút "Thêm node" của Muse Canvas nằm trên thanh này */
+.wfh .mc-addbar {
+  position: relative;
+  inset: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.wfh .mc-addbar > button.primary {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.wfh .mc-addmenu {
+  max-height: calc(100vh - 130px);
+}
+
+.wf-notice {
+  flex-shrink: 0;
+  padding: 8px 16px;
+  border-bottom: 1px solid #fed7aa;
+  background: #fff7ed;
+  color: #9a3412;
+  font-size: 12px;
+}
+
+/* Hẹp dần: bỏ chữ trạng thái Flow, rồi bỏ biểu tượng tab */
+@media (max-width: 1360px) {
+  .wfh-flow:not(.is-off):not(.is-unknown) span {
+    display: none;
+  }
+}
+
+@media (max-width: 1180px) {
+  .wfh-tab > svg,
+  .wfh-flow span {
+    display: none;
+  }
+
+  .wfh-tab {
+    padding: 0 10px;
+  }
+}

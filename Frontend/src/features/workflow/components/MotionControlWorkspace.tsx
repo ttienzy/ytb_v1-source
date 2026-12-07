@@ -1,4 +1,5 @@
 import React, { useState, useRef, useMemo, useCallback, useEffect } from 'react'
+import { createPortal } from 'react-dom'
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -18,19 +19,8 @@ import {
 import '@xyflow/react/dist/style.css'
 import '../motionFlow.css'
 import { RemovableEdge } from '../edges/RemovableEdge'
-import {
-  Image as ImageIcon,
-  Video as VideoIcon,
-  FileText,
-  GitMerge,
-  Sparkles,
-  Play,
-  RotateCw,
-  Film,
-  Sliders,
-  Layers,
-  UserPlus,
-} from 'lucide-react'
+import { Layers, Loader2, MoreHorizontal, Play, Sliders, UserPlus } from 'lucide-react'
+import { ToolbarMenu } from './ToolbarMenu'
 
 // Custom Nodes for Motion Control Studio
 import { MotionReferenceGroupNode } from '../nodes/motion/MotionReferenceGroupNode'
@@ -115,11 +105,15 @@ import { VeoImagePickerModal } from './VeoImagePickerModal'
 import { VeoVideoPickerModal } from './VeoVideoPickerModal'
 
 interface MotionControlWorkspaceProps {
+  /** false = tab đang bị ẩn nhưng vẫn sống (giữ nguyên liệu, kết quả, lượt đang chạy). */
+  active: boolean
+  /** Chỗ đặt nút của tab này trên thanh đầu Canvas AI. */
+  headerSlot: HTMLElement | null
+  onRunningChange: (running: boolean) => void
   projects?: VeoProject[]
   activeProject?: VeoProject | null
   onSelectProject?: (projectId: string) => Promise<void> | void
   onProjectCreated?: (project: VeoProject) => Promise<void> | void
-  onOpenLibrary?: () => void
   onOpenPreviewModal?: (videoUrl: string, title?: string, prompt?: string, referenceVideoUrl?: string | null) => void
 }
 
@@ -147,16 +141,20 @@ const CHARACTER_SHEET_EDGE: Edge = {
   type: 'removable',
 }
 
+/** Tên mặc định của Flow project và tiêu đề xem trước (đổi ở ô tiền tố trong bảng cấu hình). */
+const WORKFLOW_NAME = 'Motion Control'
+const DELETE_KEYS = ['Backspace', 'Delete']
+
 export function MotionControlWorkspace({
+  active,
+  headerSlot,
+  onRunningChange,
   projects = [],
   activeProject: selectedProject,
   onSelectProject,
   onProjectCreated,
-  onOpenLibrary,
   onOpenPreviewModal,
 }: MotionControlWorkspaceProps) {
-  const [workflowName, setWorkflowName] = useState('Motion Control mới')
-  const [searchQuery, setSearchQuery] = useState('')
   const [isRunning, setIsRunning] = useState(false)
   const [runningStageText, setRunningStageText] = useState('')
   const [toastMsg, setToastMsg] = useState<string | null>(null)
@@ -166,6 +164,7 @@ export function MotionControlWorkspace({
   const [activeVariantIndex, setActiveVariantIndex] = useState<number>(0)
   const [variantSlots, setVariantSlots] = useState<MotionVariantSlot[]>([])
   const [runError, setRunError] = useState<MotionRunError | null>(null)
+  useEffect(() => onRunningChange(isRunning), [isRunning, onRunningChange])
   // State update không đồng bộ; ref này chặn double-click ngay trong cùng tick.
   const runLockRef = useRef(false)
   const flowInstanceRef = useRef<ReactFlowInstance | null>(null)
@@ -239,7 +238,6 @@ export function MotionControlWorkspace({
   const [videoEditProfiles, setVideoEditProfiles] = useState<VeoCapabilityProfile[]>([])
   const [selectedProfileId, setSelectedProfileId] = useState('')
   const [profileError, setProfileError] = useState<string | null>(null)
-  const [bridgeConnected, setBridgeConnected] = useState<boolean | null>(null)
   const [isCreatingProject, setIsCreatingProject] = useState(false)
   const [lastRunProject, setLastRunProject] = useState<VeoProject | null>(null)
 
@@ -282,14 +280,13 @@ export function MotionControlWorkspace({
     }
   }, [onProjectCreated])
 
+  const profileAppliedRef = useRef(false)
   useEffect(() => {
+    if (!active) return
     let cancelled = false
 
     const loadBackendState = async () => {
-      const [capabilitiesResult, bridgeResult] = await Promise.allSettled([
-        getCapabilities(),
-        getBridgeStatus(),
-      ])
+      const [capabilitiesResult] = await Promise.allSettled([getCapabilities()])
       if (cancelled) return
 
       if (capabilitiesResult.status === 'fulfilled') {
@@ -298,19 +295,15 @@ export function MotionControlWorkspace({
         const saved = loadStoredMotionConfig()
         const preferredProfile = resolveBestProfile(profiles, saved.aspectRatio, saved.resolution)
         if (preferredProfile) {
-          applyProfile(preferredProfile)
+          // Quay lại tab: giữ lựa chọn đang có (applyProfile đưa số biến thể về mặc định của profile).
+          if (!profileAppliedRef.current) applyProfile(preferredProfile)
+          profileAppliedRef.current = true
           setProfileError(null)
         } else {
           setProfileError('Backend chưa công bố profile video_edit cho Motion Control.')
         }
       } else {
         setProfileError(capabilitiesResult.reason?.message || 'Không tải được cấu hình Motion Control từ Backend.')
-      }
-
-      if (bridgeResult.status === 'fulfilled') {
-        setBridgeConnected(Boolean(bridgeResult.value.bridge_running && bridgeResult.value.extension.connected))
-      } else {
-        setBridgeConnected(false)
       }
 
       // Tải danh mục mẫu phong cách chuyển động từ Backend
@@ -328,7 +321,7 @@ export function MotionControlWorkspace({
     return () => {
       cancelled = true
     }
-  }, [applyProfile])
+  }, [active, applyProfile])
 
   const handleResetDefaultPrompt = useCallback(() => {
     setCreativeDirection(() => {
@@ -1172,10 +1165,9 @@ export function MotionControlWorkspace({
             onRetryVariant: (vIdx: number) => handleRetryVariant(vIdx),
             referenceVideoUrl: motionAsset.previewUrl,
             showReferenceComparison: outputConfig.showReferenceComparison !== false,
-            onRun: () => handleRunWorkflow(),
             onOpenPreviewModal: (url: string) => onOpenPreviewModal?.(
               url,
-              workflowName,
+              WORKFLOW_NAME,
               activePrompt,
               outputConfig.showReferenceComparison !== false ? motionAsset.previewUrl : null,
             ),
@@ -1219,7 +1211,6 @@ export function MotionControlWorkspace({
     resultVideoUrls,
     activeVariantIndex,
     variantSlots,
-    workflowName,
     selectedProject,
     onOpenPreviewModal,
     characterSheet,
@@ -1343,7 +1334,6 @@ export function MotionControlWorkspace({
     try {
       const bridgeStatus = await getBridgeStatus()
       const isBridgeReady = Boolean(bridgeStatus.bridge_running && bridgeStatus.extension.connected)
-      setBridgeConnected(isBridgeReady)
       if (!isBridgeReady) {
         throw new Error('Extension Flow chưa kết nối với Backend. Hãy mở Flow và kiểm tra extension.')
       }
@@ -1352,7 +1342,7 @@ export function MotionControlWorkspace({
       let runtimeProject: VeoProject | null = null
       if ((outputConfig.projectMode || 'new_per_run') === 'new_per_run') {
         setRunningStageText('Đang tạo Flow project mới, độc lập cho lượt render này...')
-        const prefix = outputConfig.projectNamePrefix?.trim() || workflowName.trim() || 'Motion Control'
+        const prefix = outputConfig.projectNamePrefix?.trim() || WORKFLOW_NAME
         const timestamp = new Date().toISOString().replace('T', ' ').slice(0, 19)
         runtimeProject = await handleCreateMotionProject(`${prefix} · ${timestamp}`)
       } else {
@@ -1568,7 +1558,7 @@ export function MotionControlWorkspace({
       if (finishedUrls.length > 0) {
         onOpenPreviewModal?.(
           finishedUrls[0],
-          workflowName,
+          WORKFLOW_NAME,
           activePrompt,
           outputConfig.showReferenceComparison !== false ? motionAsset.previewUrl : null,
         )
@@ -1801,226 +1791,60 @@ export function MotionControlWorkspace({
     selectedProject,
   ])
 
-  // -------------------------------------------------------------
-  // 11. Left Palette Categories
-  // -------------------------------------------------------------
-  const paletteCategories = [
-    {
-      title: 'Nguyên Liệu Tham Chiếu',
-      items: [
-        {
-          id: 'char',
-          name: 'Ảnh Nhân Vật',
-          desc: 'Nhận diện khuôn mặt & vóc dáng',
-          icon: <ImageIcon size={16} />,
-          onClick: () => {
-            setActiveRole('character')
-            setSelectedNodeType('reference')
-            setIsInspectorOpen(true)
-          },
-        },
-        {
-          id: 'motion',
-          name: 'Video Chuyển Động',
-          desc: 'Động tác mẫu & nhịp máy quay',
-          icon: <VideoIcon size={16} />,
-          onClick: () => {
-            setActiveRole('motion')
-            setSelectedNodeType('reference')
-            setIsInspectorOpen(true)
-          },
-        },
-        {
-          id: 'scene',
-          name: 'Ảnh Bối Cảnh',
-          desc: 'Không gian & ánh sáng môi trường',
-          icon: <ImageIcon size={16} />,
-          onClick: () => {
-            setActiveRole('scene')
-            setSelectedNodeType('reference')
-            setIsInspectorOpen(true)
-          },
-        },
-        {
-          id: 'character-sheet',
-          name: 'Tạo Ảnh Nhân Vật Mới',
-          desc: 'Tùy chọn: ảnh của bạn + trang phục → ảnh nhân vật mới (ChatGPT)',
-          icon: <UserPlus size={16} />,
-          onClick: () => {
-            openCharacterSheetNode()
-            showToast('Đã mở node “Tạo Ảnh Nhân Vật Mới” bên trái ô Nhân Vật.')
-          },
-        },
-      ],
-    },
-    {
-      title: 'Chỉ Đạo & Cấu Trúc',
-      items: [
-        {
-          id: 'creative',
-          name: 'Chỉ Dẫn Sáng Tạo',
-          desc: 'Brief đạo diễn, camera & phong cách',
-          icon: <FileText size={16} />,
-          onClick: () => {
-            setSelectedNodeType('creative')
-            setIsInspectorOpen(true)
-          },
-        },
-        {
-          id: 'preview',
-          name: 'Prompt Cấu Trúc',
-          desc: 'Ghép nhãn nguồn Google Flow',
-          icon: <GitMerge size={16} />,
-          onClick: () => {
-            setSelectedNodeType('preview')
-            setIsInspectorOpen(true)
-          },
-        },
-      ],
-    },
-    {
-      title: 'Đầu Ra Video',
-      items: [
-        {
-          id: 'output',
-          name: 'Tạo Video (Flow · Omni 1.2)',
-          desc: 'Cấu hình khung hình & xuất video',
-          icon: <Sparkles size={16} />,
-          onClick: () => {
-            setSelectedNodeType('output')
-            setIsInspectorOpen(true)
-          },
-        },
-      ],
-    },
-  ]
+  const estimatedCredits = (outputConfig.creditCost ?? 0) * Math.max(1, outputConfig.numOutputs || 1)
 
   return (
     <div className="motion-flow-root">
-      {/* Sub-header Bar */}
-      <header className="mf-subbar">
-        <div className="mf-subbar-left">
-          <div className="mf-mark" title="Veo Motion Control Studio">
-            <Film size={17} />
-          </div>
-          <input
-            className="mf-wf-name"
-            value={workflowName}
-            onChange={(e) => setWorkflowName(e.target.value)}
-            aria-label="Tên workflow"
-          />
-          <span className="mf-badge-draft">
-            {bridgeConnected === null
-              ? 'Đang kiểm tra Flow'
-              : bridgeConnected && selectedProfile
-                ? 'Flow đã kết nối'
-                : 'Flow chưa sẵn sàng'}
-          </span>
-        </div>
-
-        <div className="mf-subbar-right">
+      {active && headerSlot && createPortal(
+        <>
           {motionAsset.file && needsLongMotion(motionAsset.durationSec) && (
             <button
               type="button"
-              className="mf-btn"
+              className="wfh-btn"
               onClick={() => setIsLongOpen(true)}
               title={`Video mẫu dài ${(motionAsset.durationSec ?? 0).toFixed(1)} giây: cắt thành nhiều đoạn, tạo lần lượt rồi ghép`}
               data-testid="open-long-motion"
             >
-              <Layers size={14} />
+              <Layers size={15} aria-hidden="true" />
               <span>Mở rộng video dài</span>
             </button>
           )}
-          {onOpenLibrary && (
-            <button
-              type="button"
-              className="mf-btn"
-              onClick={onOpenLibrary}
-              title="Xem thư viện video"
-            >
-              Thư Viện Video
-            </button>
-          )}
-
-          <button
-            type="button"
-            className="mf-btn"
-            onClick={() => setIsInspectorOpen(!isInspectorOpen)}
-            style={{
-              borderColor: isInspectorOpen ? '#4F46E5' : undefined,
-              color: isInspectorOpen ? '#4F46E5' : undefined,
-            }}
-          >
-            <Sliders size={14} />
-            <span>{isInspectorOpen ? 'Đóng Inspector' : 'Mở Inspector'}</span>
+          <button type="button" className="wfh-btn" aria-pressed={isInspectorOpen} onClick={() => setIsInspectorOpen(!isInspectorOpen)}>
+            <Sliders size={15} aria-hidden="true" />
+            <span>Bảng cấu hình</span>
           </button>
-
+          <ToolbarMenu
+            label="Thêm thao tác"
+            iconOnly
+            icon={<MoreHorizontal size={16} aria-hidden="true" />}
+            items={[
+              {
+                label: 'Tạo ảnh nhân vật mới',
+                icon: <UserPlus size={15} />,
+                onSelect: () => {
+                  openCharacterSheetNode()
+                  showToast('Đã mở node “Tạo Ảnh Nhân Vật Mới” bên trái ô Nhân Vật.')
+                },
+              },
+            ]}
+          />
           <button
             type="button"
-            className="mf-btn primary"
-            disabled={isRunning || !isReadyToRun}
+            className="wfh-btn is-primary"
+            disabled={isRunning}
+            data-blocked={!isReadyToRun}
             onClick={handleRunWorkflow}
-            title={!isReadyToRun ? missingReasons[0] : 'Chạy quy trình Veo'}
+            title={isReadyToRun ? 'Gửi lệnh tạo video lên Google Flow' : `Chưa chạy được: ${missingReasons[0]}`}
           >
-            {isRunning ? (
-              <>
-                <RotateCw size={15} className="animate-spin" />
-                <span>Đang xử lý...</span>
-              </>
-            ) : (
-              <>
-                <Play size={15} fill="#ffffff" />
-                <span>Chạy workflow</span>
-              </>
-            )}
+            {isRunning ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <Play size={14} fill="currentColor" aria-hidden="true" />}
+            <span>{isRunning ? 'Đang tạo video…' : `${runError ? 'Tạo lại' : 'Tạo video'}${estimatedCredits > 0 ? ` (khoảng ${estimatedCredits} credit)` : ''}`}</span>
           </button>
-        </div>
-      </header>
+        </>,
+        headerSlot,
+      )}
 
       {/* Main Studio Grid */}
       <div className="mf-main-grid">
-        {/* Left Palette */}
-        <aside className="mf-palette" aria-label="Thư viện node">
-          <input
-            className="mf-palette-search"
-            type="search"
-            placeholder="Tìm thành phần..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
-
-          {paletteCategories.map((group) => {
-            const filtered = group.items.filter(
-              (it) =>
-                it.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                it.desc.toLowerCase().includes(searchQuery.toLowerCase())
-            )
-            if (filtered.length === 0) return null
-
-            return (
-              <section key={group.title} className="mf-pal-group">
-                <h3>{group.title}</h3>
-                {filtered.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className="mf-pal-item"
-                    onClick={item.onClick}
-                  >
-                    <span className="mf-chip">
-                      {item.icon}
-                    </span>
-                    <div>
-                      <b>{item.name}</b>
-                      <small>{item.desc}</small>
-                    </div>
-                  </button>
-                ))}
-              </section>
-            )
-          })}
-        </aside>
-
         {/* React Flow Canvas */}
         <div className="mf-canvas-wrap">
           <ReactFlowProvider>
@@ -2048,7 +1872,12 @@ export function MotionControlWorkspace({
               }}
               minZoom={0.3}
               maxZoom={2}
-              deleteKeyCode={['Backspace', 'Delete']}
+              // Tab bị ẩn vẫn sống: tắt phím toàn trang để Delete ở chỗ khác không xóa node đang ẩn.
+              deleteKeyCode={active ? DELETE_KEYS : null}
+              selectionKeyCode={active ? 'Shift' : null}
+              panActivationKeyCode={active ? 'Space' : null}
+              multiSelectionKeyCode={active ? 'Control' : null}
+              zoomActivationKeyCode={active ? 'Control' : null}
               defaultViewport={{ x: 0, y: 0, zoom: 0.8 }}
             >
               {/* Dot Grid Background */}
@@ -2064,7 +1893,6 @@ export function MotionControlWorkspace({
             <span><i style={{ borderColor: 'var(--img, #10B981)' }} /> Nguyên liệu ảnh</span>
             <span><i style={{ borderColor: 'var(--vid, #FF7A00)' }} /> Video chuyển động</span>
             <span><i style={{ borderColor: '#2563EB' }} /> Chỉ đạo sáng tạo</span>
-            <span><i className="dash" /> Dây nối sợi đứt (Dashed)</span>
           </div>
 
           {/* Inspector Panel Drawer */}

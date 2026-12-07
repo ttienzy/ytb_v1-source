@@ -65,7 +65,7 @@ export const initialNodes: Node[] = [
   {
     id: 'node-flow-studio',
     type: 'veoFlowStudio',
-    position: { x: 840, y: 50 },
+    position: { x: 900, y: 50 },
     data: {
       title: 'Veo AI • Tạo Video',
       model: defaults.defaultVeoModel,

@@ -5,7 +5,7 @@ export const canvasAiDoc: HelpDoc = {
   title: 'Canvas AI (sơ đồ node, Motion Control, Muse Canvas)',
   summary:
     'Không gian node-graph để tự động hóa video từ ảnh sản phẩm (ảnh → Gemini phân tích → kịch bản → clip Flow → xuất video), tab Motion Control để chuyển động tác từ một video mẫu sang nhân vật/bối cảnh của bạn, và tab Muse Canvas (nhiều project, mỗi project một canvas) để tạo ảnh / kịch bản bằng Meta Muse hoặc ChatGPT rồi tạo clip trên Google Flow và ghép video. Clip Flow chỉ dùng Omni 1.2 Flash; mỗi clip tốn credit thật.',
-  verifiedAt: '2026-11-25',
+  verifiedAt: '2026-12-07',
   requires: [
     {
       label: 'Extension Flow đã nạp, tab Google Flow đã đăng nhập',
@@ -29,7 +29,7 @@ export const canvasAiDoc: HelpDoc = {
     },
     {
       title: 'Nạp nguyên liệu và chạy',
-      do: 'Kịch Bản Liên Hoàn: tải ảnh sản phẩm, người mẫu và bối cảnh vào các node đầu rồi bấm chạy từ node chính. Motion Control: nạp video chuyển động mẫu (bắt buộc), ảnh nhân vật/bối cảnh, viết Creative Brief rồi “Tạo Video Flow”.',
+      do: 'Kịch Bản Liên Hoàn: tải ảnh sản phẩm, người mẫu và bối cảnh vào các node đầu rồi bấm “Phân tích và viết kịch bản” ở góc trên phải (bước này chưa tạo video, không tốn credit Flow). Motion Control: nạp video chuyển động mẫu (bắt buộc), ảnh nhân vật/bối cảnh, viết chỉ đạo nếu cần rồi bấm “Tạo video” ở góc trên phải.',
       result: 'Clip xuất hiện trong thư viện video; Kịch Bản Liên Hoàn còn ghép và xuất ở node cuối.',
     },
   ],
@@ -46,8 +46,14 @@ export const canvasAiDoc: HelpDoc = {
     },
     {
       id: 'thanh-cong-cu',
-      name: 'Thanh công cụ',
-      what: 'Chọn Node chính và Studio, “Mặc định (Sketch)” khôi phục bố cục chuẩn của sơ đồ, “Thư Viện Video” mở kho video đã xuất, “Thư Viện Ảnh” mở kho ảnh để dùng lại. Hai thư viện hiển thị tối đa 50 mục mỗi trang.',
+      name: 'Thanh đầu',
+      what: 'Bên trái là ba tab; chấm xanh cạnh tên tab nghĩa là tab đó đang chạy. Bên phải: trạng thái Google Flow (báo đỏ khi mất kết nối, bấm để xem cách sửa), menu “Thư viện” (video, ảnh; mỗi trang tối đa 50 mục) và nút chính của tab đang mở.',
+      how: [
+        'Đổi tab hoặc sang trang khác không làm mất ảnh, kịch bản, kết quả; lượt đang chạy vẫn chạy tiếp. Tắt hẳn app thì Kịch Bản Liên Hoàn và Motion Control bắt đầu lại từ đầu (Muse Canvas có tự lưu).',
+        'Kịch Bản Liên Hoàn: menu ⋯ có “Làm lại từ đầu” (xóa mọi thứ trên sơ đồ, có hỏi trước) và “Xóa node chưa nối dây”.',
+        'Motion Control: “Bảng cấu hình” mở/đóng bảng bên phải; menu ⋯ có “Tạo ảnh nhân vật mới”; nút “Tạo video” ghi số credit ước tính.',
+        'Muse Canvas: “Thêm node”.',
+      ],
     },
     {
       id: 'thu-vien-anh',
@@ -79,7 +85,7 @@ export const canvasAiDoc: HelpDoc = {
       name: 'Tạo Ảnh Nhân Vật Mới (node tùy chọn của Motion Control)',
       what: 'Muốn giữ khuôn mặt của bạn nhưng đổi trang phục: đưa ảnh nhân vật và ảnh trang phục, ChatGPT vẽ một ảnh tham chiếu mới (chân dung bên trái, trang phục xoay mặt trước, nghiêng, sau bên phải). Không gọi Google Flow, không tốn credit Flow; dùng tài khoản ChatGPT trong Cài đặt, mỗi ảnh thường 40–70 giây.',
       how: [
-        'Node hiện sẵn bên trái ô Nhân Vật; nút X để ẩn, mở lại bằng mục “Tạo Ảnh Nhân Vật Mới” ở thanh bên trái.',
+        'Node hiện sẵn bên trái ô Nhân Vật; nút X để ẩn, mở lại bằng menu ⋯ → “Tạo ảnh nhân vật mới” trên thanh đầu.',
         'Tải “Ảnh nhân vật” và “Ảnh trang phục” (PNG, JPG, WebP, tối đa 10 MB). Ô Nhân Vật đã có ảnh thì có thể bấm “Lấy ảnh đang có ở ô Nhân Vật làm ảnh khuôn mặt”.',
         'Ghi “Thay đổi thêm” nếu cần (ví dụ kiểu tóc, giày), bấm “Tạo ảnh nhân vật”. Không ưng thì “Tạo ảnh khác”.',
         'Bấm “Dùng làm Ảnh Nhân Vật” để đưa ảnh vào ô Nhân Vật. Chưa bấm thì luồng tạo video không thay đổi gì.',
@@ -104,7 +110,7 @@ export const canvasAiDoc: HelpDoc = {
       how: [
         'Project: ô ở góc trên trái ghi tên project đang mở, số node / dây và “Đã lưu”. Bấm vào để mở danh sách project (mới sửa nhất trước, ghi số node và lần sửa cuối) và đổi sang project khác. Nhóm “Tạo”: “Project mới” (canvas trống, dùng cùng project Flow với project đang mở), “Làm mẫu từ project này” (giữ node, dây, prompt và ảnh vào; bỏ mọi ảnh / kịch bản / video đã tạo và các node Clip, Kịch bản, Video kết quả tách ra từ kết quả — chạy lại rồi “Ra node” để tạo mới; node Ảnh kết quả giữ chỗ, dây nối và tự nhận ảnh mới khi dòng nguồn chạy xong), “Nhân bản project này” (giữ cả kết quả). Nhóm “Project đang mở”: “Đổi tên”, “Xóa project” (không xóa được project cuối cùng; đồ thị vào thùng rác Data/muse_canvas_projects/trash, ảnh / video đã tạo vẫn còn trong thư viện). Mở lại app sẽ vào project mở lần cuối. Canvas cũ (trước khi có project) thành project “Canvas mặc định”.',
         'Đổi project khi node đang chạy: lượt Muse / ChatGPT / xuất video vẫn chạy tiếp, app báo số lượt đang chạy ở project vừa rời; kết quả được giữ lại (cả khi tải lại app sau khi kết quả đã về) và hiện vào node khi mở lại project đó. Clip Flow và bản ghép chạy ở backend nên mở lại project là theo dõi tiếp. Đổi tab Canvas AI cũng vậy.',
-        'Nút “Thêm node” ở góc trên mở menu bốn nhóm: Prompt & Ảnh vào (“Ô prompt”, “Trang phục”, “Nhân vật tham chiếu”, “Tham chiếu bối cảnh”), Tạo ảnh AI (“Tạo ảnh tự do”, “Tách áo quần”, “Bảng thiết kế nhân vật”, “Nhân vật trong bối cảnh”), Video & Flow (“Video tham chiếu”, “Tạo video Flow”, “Cắt video”, “Tách khung hình”, “Ghép video”) và Kịch bản (“Kịch bản tạo video”, “Kịch bản video”). Mọi node độc lập, có nút thùng rác để xóa (xóa cả dây nối với nó).',
+        'Nút “Thêm node” trên thanh đầu mở menu bốn nhóm: Prompt & Ảnh vào (“Ô prompt”, “Trang phục”, “Nhân vật tham chiếu”, “Tham chiếu bối cảnh”), Tạo ảnh AI (“Tạo ảnh tự do”, “Tách áo quần”, “Bảng thiết kế nhân vật”, “Nhân vật trong bối cảnh”), Video & Flow (“Video tham chiếu”, “Tạo video Flow”, “Cắt video”, “Tách khung hình”, “Ghép video”) và Kịch bản (“Kịch bản tạo video”, “Kịch bản video”). Mọi node độc lập, có nút thùng rác để xóa (xóa cả dây nối với nó).',
         'Node “Trang phục”: đúng 1 ảnh người mặc 1 bộ đồ (PNG, JPG, WebP, tối đa 25 MB) — tải từ máy hoặc “Chọn từ Thư Viện Ảnh”; “Đổi ảnh” hoặc X để bỏ ảnh; ô “Tên bộ đồ” tùy chọn. Kéo dây từ chấm hồng bên phải sang node “Tách áo quần”; một trang phục nối được vào nhiều node tách.',
         'Node “Tách áo quần”: nhận ảnh từ nhiều node “Trang phục” và “Nhân vật tham chiếu”; mỗi ảnh nối vào tạo một dòng tách. “Tách N trang phục” chạy các dòng chưa tách (hoặc đã đổi ảnh), song song theo “Số job song song”; “Chạy”/“Chạy lại” từng dòng. Bấm ảnh ra để mở ảnh lớn.',
         'Prompt của node tách sửa được (nhãn “Đã sửa”); “Mặc định” nạp lại prompt mặc định, “Lưu làm mặc định” dùng nội dung đang có cho các node mới. Prompt gửi nguyên văn, không ghép tiền tố prompt chung của Muse Studio.',
@@ -217,6 +223,7 @@ export const canvasAiDoc: HelpDoc = {
   ],
   related: ['Veo Studio', 'Chiến dịch AI', 'Xóa Watermark', 'Voices', 'Thư viện nhạc', 'Cài đặt'],
   changes: [
+    { date: '2026-12-07', text: 'Canvas AI: đổi tab hoặc sang trang khác không còn mất dữ liệu đang làm; thanh đầu gọn lại (nút chạy không còn bị khuất), có trạng thái Flow và chấm “đang chạy” trên tab; “Làm lại từ đầu” hỏi trước khi xóa; nhớ tab mở lần cuối.' },
     { date: '2026-11-25', text: 'Muse Canvas — node Ingredients (video + ảnh): video tham chiếu và ảnh tham chiếu đều không còn bắt buộc — chạy được đủ 4 kiểu (video + 1–5 ảnh, chỉ video + prompt, chỉ 1–3 ảnh + prompt, hoặc chỉ prompt 10s).' },
     { date: '2026-11-25', text: 'Muse Canvas: thêm thanh chat ChatGPT nổi dưới đáy canvas (ngữ cảnh tạm thời, reset khi tắt app; xoay vòng tài khoản GPT, fail-fast báo rõ khi tất cả bận/tạm giới hạn; đính kèm ảnh trên canvas; nút “Ra Ô prompt”).' },
     { date: '2026-11-25', text: 'Muse Canvas: cổng vào dồn hết về cạnh trái node (cổng Prompt không còn ở đỉnh), xếp từ trên xuống Text → Image → Video; cổng và dây có icon màu theo loại nội dung, icon hiện sát cổng vào trên dây khi đã nối.' },

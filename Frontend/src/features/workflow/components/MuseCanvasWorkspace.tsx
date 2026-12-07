@@ -9,6 +9,7 @@
  * Node mới: thêm vào MUSE_NODE_TYPES + services/museCanvasNodes.ts.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   Background,
   BackgroundVariant,
@@ -193,6 +194,8 @@ const SAVE_DEBOUNCE_MS = 800
 
 interface MuseCanvasWorkspaceProps {
   onOpenSettings?: () => void
+  /** Chỗ đặt nút “Thêm node” trên thanh đầu Canvas AI. */
+  headerSlot?: HTMLElement | null
 }
 
 export function MuseCanvasWorkspace(props: MuseCanvasWorkspaceProps) {
@@ -208,7 +211,7 @@ function useDebounced(fn: () => void, deps: unknown[], ms: number, enabled: bool
   }, [...deps, enabled])
 }
 
-function MuseCanvasInner({ onOpenSettings }: MuseCanvasWorkspaceProps) {
+function MuseCanvasInner({ onOpenSettings, headerSlot }: MuseCanvasWorkspaceProps) {
   const [config, setConfig] = useState<MuseCanvasConfig>(() => loadLocalMuseCanvasConfig())
   const [accounts, setAccounts] = useState<MuseAccountLite[]>([])
   const [accountsLoading, setAccountsLoading] = useState(false)
@@ -564,6 +567,7 @@ function MuseCanvasInner({ onOpenSettings }: MuseCanvasWorkspaceProps) {
               configSave={configSave}
               configError={saveError}
               graphRef={graphRef}
+              headerSlot={headerSlot}
               onOpenSettings={onOpenSettings}
               overlay={
                 projectNotice && (
@@ -952,9 +956,10 @@ interface MuseCanvasBoardProps {
   renderBar: (s: BoardBarState) => ReactNode
   overlay?: ReactNode
   onOpenSettings?: () => void
+  headerSlot?: HTMLElement | null
 }
 
-function MuseCanvasBoard({ projectId, configSave, configError, graphRef, renderBar, overlay, onOpenSettings }: MuseCanvasBoardProps) {
+function MuseCanvasBoard({ projectId, configSave, configError, graphRef, renderBar, overlay, onOpenSettings, headerSlot }: MuseCanvasBoardProps) {
   // board gắn lại mỗi khi đổi project (key) nên chỉ cần đọc bản trên máy 1 lần
   const [localGraph] = useState(() => loadLocalProjectGraph(projectId))
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>(localGraph.nodes as Node[])
@@ -1090,8 +1095,13 @@ function MuseCanvasBoard({ projectId, configSave, configError, graphRef, renderB
     const onDown = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as globalThis.Node)) setMenuOpen(false)
     }
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setMenuOpen(false)
     window.addEventListener('mousedown', onDown)
-    return () => window.removeEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
   }, [menuOpen])
 
   /**
@@ -1193,6 +1203,7 @@ function MuseCanvasBoard({ projectId, configSave, configError, graphRef, renderB
       {renderBar({ nodeCount: nodes.length, edgeCount: edges.length, saveState, saveError: graphError || configError })}
       {overlay}
 
+      {headerSlot && createPortal(
       <div className="mc-addbar" ref={menuRef}>
         <button type="button" className="primary" onClick={() => setMenuOpen((v) => !v)} disabled={adding} aria-expanded={menuOpen}>
           {adding ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />} Thêm node <ChevronDown size={12} />
@@ -1243,14 +1254,16 @@ function MuseCanvasBoard({ projectId, configSave, configError, graphRef, renderB
             </button>
             <div className="mc-addmenu-group">Kịch bản</div>
             <button type="button" role="menuitem" onClick={() => addNode('clipScript', MUSE_NODE.clipScript)}>
-              <Clapperboard size={13} /> Kịch bản tạo video <small title="ChatGPT · mỗi ảnh 1 clip ≤ 15 s, có mối nối">ChatGPT · mỗi ảnh 1 clip ≤ 15 s, có mối nối</small>
+              <Clapperboard size={13} /> Kịch bản tạo video (ChatGPT) <small title="ChatGPT · mỗi ảnh 1 clip ≤ 15 s, có mối nối">mỗi ảnh 1 clip ≤ 15 giây</small>
             </button>
             <button type="button" role="menuitem" onClick={() => addNode('script', MUSE_NODE.script)}>
-              <FileText size={13} /> Kịch bản video <small title="bảng thiết kế → kịch bản + prompt">Muse · bảng thiết kế → kịch bản</small>
+              <FileText size={13} /> Kịch bản video (Muse) <small title="bảng thiết kế → kịch bản + prompt">từ bảng thiết kế</small>
             </button>
           </div>
         )}
-      </div>
+      </div>,
+      headerSlot,
+      )}
       {addError && <div className="mc-add-error">{addError}</div>}
       {connectHint && (
         <div className="mc-connect-hint" role="status">

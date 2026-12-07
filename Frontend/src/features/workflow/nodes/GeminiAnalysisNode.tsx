@@ -527,9 +527,9 @@ export function GeminiAnalysisNode({ data, selected }: GeminiAnalysisNodeProps) 
               <Link2Off size={16} color="#6366f1" />
             </div>
             <div>
-              <strong style={{ color: '#0f172a' }}>Chưa có dây nối nạp ảnh</strong>
+              <strong style={{ color: '#0f172a' }}>{data.hasImageWire ? 'Chưa có ảnh sản phẩm' : 'Chưa có dây nối nạp ảnh'}</strong>
               <div style={{ color: '#64748b', fontSize: 10, marginTop: 2 }}>
-                Nối dây từ khối <strong>[Ảnh Sản Phẩm]</strong> để bắt đầu phân tích.
+                {data.hasImageWire ? 'Tải ảnh vào khối' : 'Nối dây từ khối'} <strong>[Ảnh Sản Phẩm]</strong> để bắt đầu phân tích.
               </div>
             </div>
           </div>

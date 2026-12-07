@@ -76,7 +76,7 @@ export async function launchApp({ name = 'default', viewport = { width: 1500, he
 /** Thao tác Muse Canvas dùng chung. */
 export function museCanvas(page) {
   const fit = async () => {
-    await page.locator('.react-flow__controls-fitview').click()
+    await page.locator('#rf-muse-flow .react-flow__controls-fitview').click()
     await page.waitForTimeout(600)
   }
   const handleOnTop = (b) =>

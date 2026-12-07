@@ -28,7 +28,12 @@ import { VeoFlowStudioNode } from './nodes/VeoFlowStudioNode'
 import { SceneVideoNode } from './nodes/SceneVideoNode'
 import { ExportTimelineNode } from './nodes/ExportTimelineNode'
 import { RemovableEdge } from './edges/RemovableEdge'
+import { KeepAlive } from '../../shared/KeepAlive'
 import { WorkflowToolbar } from './components/WorkflowToolbar'
+import { useConfirm } from './components/ConfirmDialog'
+import { useFlowStatus } from './hooks/useFlowStatus'
+import { CANVAS_TAB_KEY, isChainingBusy, restoreTab, type CanvasTabId } from './services/canvasHeader'
+import { museRuns } from './services/museRunRegistry'
 import { initialNodes, initialEdges } from './initialElements'
 import { VeoSetupModal } from './components/VeoSetupModal'
 import { VideoLibraryModal } from './components/VideoLibraryModal'
@@ -42,7 +47,7 @@ import { IMAGE_LIBRARY_CHANGED, getLibraryImageCount } from './services/imageLib
 import { StudioErrorBoundary } from '../veo-studio/components/StudioErrorBoundary'
 import * as veoApi from '../veo-studio/services/veoApi'
 import type { VeoCapabilities, VeoProject } from '../veo-studio/types'
-import type { GeneratedSceneItem, GptSalesScriptItem, PromptPresetItem, VeoVideoConfig, WorkflowTabId } from './types'
+import type { GeneratedSceneItem, GptSalesScriptItem, PromptPresetItem, VeoVideoConfig } from './types'
 import type { AssetRef, ExportedVideoItem, ProductAnalysis, SalesScript, ScriptCollection } from './contracts'
 import {
   resolveProductAssetsInput,
@@ -86,8 +91,32 @@ import { useWorkflowState } from './hooks/useWorkflowState.ts'
 import { buildVoiceoverPlan, selectCachedVoiceoverPath } from './services/workflowAudio.ts'
 import { isValidWorkflowConnection } from './services/workflowGraph.ts'
 
-function WorkflowCanvas({ setActivePage }: { setActivePage?: (page: string) => void }) {
-  const [activeTab, setActiveTab] = useState<WorkflowTabId>('chaining')
+interface WorkflowPageProps {
+  /** false = trang đang bị ẩn (vẫn sống để giữ dữ liệu và job đang chờ). */
+  active?: boolean
+  setActivePage?: (page: string) => void
+}
+
+function WorkflowCanvas({ active = true, setActivePage }: WorkflowPageProps) {
+  const [activeTab, setActiveTab] = useState<CanvasTabId>(() => restoreTab(localStorage.getItem(CANVAS_TAB_KEY)))
+  const changeTab = useCallback((tab: CanvasTabId) => {
+    setActiveTab(tab)
+    localStorage.setItem(CANVAS_TAB_KEY, tab)
+  }, [])
+  const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null)
+  const [motionRunning, setMotionRunning] = useState(false)
+  const [museRunning, setMuseRunning] = useState(false)
+  const [confirm, confirmDialog] = useConfirm()
+  const flow = useFlowStatus(active)
+
+  // museRuns là Map thường (không phát sự kiện) nên hỏi định kỳ để hiện chấm "đang chạy" trên tab Muse.
+  useEffect(() => {
+    if (!active) return
+    const read = () => setMuseRunning(museRuns.runningKeys().length > 0)
+    read()
+    const t = window.setInterval(read, 1500)
+    return () => window.clearInterval(t)
+  }, [active])
   const [edges, setEdges] = useState<Edge[]>(initialEdges)
   const { nodes, setNodes, nodesRef, captureRevision } = useWorkflowState(initialNodes, edges)
   const taskKeys = useRef(new Set<string>())
@@ -117,10 +146,14 @@ function WorkflowCanvas({ setActivePage }: { setActivePage?: (page: string) => v
     bgmVolume: 0.50,
   })
 
+  const configLoaded = useRef(false)
   useEffect(() => {
-    let active = true
+    if (!active || configLoaded.current) return
+    let alive = true
     loadWorkflowConfig(API_URL).then(config => {
-      if (!active) return
+      if (!alive) return
+      configLoaded.current = true
+      setConfigError(null)
       setNodes(nds => nds.map(node => node.type === 'gptScript'
         ? { ...node, data: { ...node.data, model: config.defaultScriptModel } } : node))
       setVeoVideoConfig(current => ({
@@ -134,15 +167,15 @@ function WorkflowCanvas({ setActivePage }: { setActivePage?: (page: string) => v
       }))
       setConfigReady(true)
     }).catch(error => {
-      if (!active) return
+      if (!alive) return
       setConfigError(error.message)
       // Local defaults remain valid for editing when the backend is temporarily unavailable.
       setConfigReady(true)
     })
     return () => {
-      active = false
+      alive = false
     }
-  }, [setNodes])
+  }, [active, setNodes])
 
   // Exported video library and player modal states
   const [isLibraryOpen, setIsLibraryOpen] = useState(false)
@@ -156,10 +189,10 @@ function WorkflowCanvas({ setActivePage }: { setActivePage?: (page: string) => v
       getLibraryImageCount()
         .then(setImageCount)
         .catch(() => {})
-    refresh()
+    if (active) refresh()
     window.addEventListener(IMAGE_LIBRARY_CHANGED, refresh)
     return () => window.removeEventListener(IMAGE_LIBRARY_CHANGED, refresh)
-  }, [])
+  }, [active])
   const [promptPresets, setPromptPresets] = useState<PromptPresetItem[]>([])
   const [previewModalData, setPreviewModalData] = useState<{
     isOpen: boolean
@@ -179,13 +212,13 @@ function WorkflowCanvas({ setActivePage }: { setActivePage?: (page: string) => v
     const refresh = () => {
       getExportedVideoCount().then(setExportedCount).catch(() => {})
     }
-    refresh()
+    if (active) refresh()
     window.addEventListener(VIDEO_LIBRARY_CHANGED, refresh)
     return () => window.removeEventListener(VIDEO_LIBRARY_CHANGED, refresh)
-  }, [])
+  }, [active])
 
-  // Load prompt presets and default BGM tracks on mount
-  useEffect(() => {
+  // Chỉ thị mặc định của node ChatGPT / Gemini (chỉ điền vào ô đang trống)
+  const loadDefaultPrompts = useCallback(() => {
     fetchPromptPresets()
       .then((presets) => {
         if (presets && presets.length > 0) {
@@ -211,6 +244,31 @@ function WorkflowCanvas({ setActivePage }: { setActivePage?: (page: string) => v
       })
       .catch(console.warn)
 
+    fetch(`${API_URL}/api/workflow/prompts/gemini`)
+      .then((r) => r.json())
+      .then((data) => {
+        if (data?.prompt) {
+          setNodes((nds) =>
+            nds.map((n) => {
+              if (n.type === 'geminiAnalysis' && !n.data?.prompt) {
+                return { ...n, data: { ...n.data, prompt: data.prompt } }
+              }
+              return n
+            })
+          )
+        }
+      })
+      .catch((err) => console.warn('Could not load Gemini prompt from Backend:', err))
+  }, [setNodes])
+
+  // Nạp khi mở trang; lần trước lỗi (máy chủ nội bộ chưa lên) thì quay lại trang sẽ nạp tiếp
+  const hasPresets = promptPresets.length > 0
+  useEffect(() => {
+    if (active && !hasPresets) loadDefaultPrompts()
+  }, [active, hasPresets, loadDefaultPrompts])
+
+  // Nhạc nền mặc định
+  useEffect(() => {
     fetch(`${API_URL}/api/bgm`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
@@ -246,9 +304,14 @@ function WorkflowCanvas({ setActivePage }: { setActivePage?: (page: string) => v
     return nodes.filter((n) => !connectedNodeIds.has(n.id)).length
   }, [nodes, connectedNodeIds])
 
-  const handleCleanOrphans = useCallback(() => {
-    setNodes((nds) => nds.filter((n) => connectedNodeIds.has(n.id)))
-  }, [connectedNodeIds])
+  const handleCleanOrphans = useCallback(async () => {
+    const ok = await confirm({
+      title: `Xóa ${orphanCount} node chưa nối dây?`,
+      message: 'Nội dung trong các node này sẽ mất và không hoàn tác được.',
+      confirmLabel: 'Xóa',
+    })
+    if (ok) setNodes((nds) => nds.filter((n) => connectedNodeIds.has(n.id)))
+  }, [confirm, connectedNodeIds, orphanCount])
 
   const handleSetStartNode = useCallback((nodeId: string) => {
     setStartNodeId(nodeId)
@@ -505,30 +568,13 @@ function WorkflowCanvas({ setActivePage }: { setActivePage?: (page: string) => v
     )
   }, [])
 
-  // Tự động lấy prompt mặc định từ Backend khi mở trang
+  // Project Flow và cấu hình Veo: tải lại mỗi lần trang hiện (có thể đã đổi ở Veo Studio / Cài đặt)
   useEffect(() => {
-    fetch(`${API_URL}/api/workflow/prompts/gemini`)
-      .then((r) => r.json())
-      .then((data) => {
-        if (data?.prompt) {
-          setNodes((nds) =>
-            nds.map((n) => {
-              if (n.type === 'geminiAnalysis' && !n.data?.prompt) {
-                return { ...n, data: { ...n.data, prompt: data.prompt } }
-              }
-              return n
-            })
-          )
-        }
-      })
-      .catch((err) => console.warn('Could not load Gemini prompt from Backend:', err))
-
-
-    // Tự động load danh sách projects và capabilities cho Veo
+    if (!active) return
     veoApi.getProjects().then(setVeoProjects).catch(console.warn)
     veoApi.getActiveProject().then(setActiveVeoProject).catch(console.warn)
     veoApi.getCapabilities().then(setVeoCapabilities).catch(console.warn)
-  }, [])
+  }, [active])
 
   const handleSelectVeoProject = useCallback(async (projectId: string) => {
     try {
@@ -1654,14 +1700,22 @@ function WorkflowCanvas({ setActivePage }: { setActivePage?: (page: string) => v
     []
   )
 
-  // Reset to original layout & fit view
-  const handleResetLayout = useCallback(() => {
-    setNodes(initialNodes)
+  // Về sơ đồ ban đầu: xóa toàn bộ dữ liệu trên sơ đồ nên luôn hỏi trước.
+  const handleResetLayout = useCallback(async () => {
+    const ok = await confirm({
+      title: 'Làm lại từ đầu?',
+      message: 'Toàn bộ ảnh, phân tích, kịch bản và clip trên sơ đồ này sẽ bị xóa, không hoàn tác được. Video đã tạo vẫn còn trong Thư viện.',
+      confirmLabel: 'Xóa và làm lại',
+    })
+    if (!ok) return
+    setNodes(initialNodes.map((n) => (n.type === 'gptScript' ? { ...n, data: { ...n.data, model: getWorkflowConfig().defaultScriptModel } } : n)))
     setEdges(initialEdges)
+    setStartNodeId(initialNodes.find((n) => n.type === 'geminiAnalysis')?.id || initialNodes[0].id)
+    loadDefaultPrompts()
     setTimeout(() => {
       fitView({ duration: 600, padding: 0.1 })
     }, 50)
-  }, [fitView])
+  }, [confirm, fitView, loadDefaultPrompts])
 
   // Real Workflow Execution using DAG traversal & Data Contracts
   const handleExecuteWorkflow = useCallback(async () => {
@@ -1751,6 +1805,7 @@ function WorkflowCanvas({ setActivePage }: { setActivePage?: (page: string) => v
           data: {
             ...baseData,
             isConnectedToImages,
+            hasImageWire: edges.some((e) => e.target === node.id && nodes.some((n) => n.id === e.source && n.type === 'productAssets')),
             connectedImages: connectedProductImages,
             onChangePrompt: (prompt: string) => handleGeminiPromptChange(node.id, prompt),
             onResetPrompt: () => handleResetGeminiPrompt(node.id),
@@ -2033,26 +2088,31 @@ function WorkflowCanvas({ setActivePage }: { setActivePage?: (page: string) => v
     <div className="workflow-container">
       <WorkflowToolbar
         activeTab={activeTab}
-        onTabChange={setActiveTab}
-        onResetLayout={handleResetLayout}
-        onSimulateRun={handleExecuteWorkflow}
-        onCleanOrphans={handleCleanOrphans}
-        orphanCount={orphanCount}
+        onTabChange={changeTab}
+        running={{ chaining: isRunning || isChainingBusy(nodes), motion: motionRunning, muse: museRunning }}
+        flow={flow}
+        exportedCount={exportedCount}
+        imageCount={imageCount}
+        onOpenLibrary={() => setIsLibraryOpen(true)}
+        onOpenImageLibrary={() => setIsImageLibraryOpen(true)}
+        slotRef={setHeaderSlot}
+        startNodeType={currentStartNode?.type}
         startNodeTitle={startNodeTitle}
         isRunning={isRunning}
-        onOpenLibrary={() => setIsLibraryOpen(true)}
-        exportedCount={exportedCount}
-        onOpenImageLibrary={() => setIsImageLibraryOpen(true)}
-        imageCount={imageCount}
+        onRun={handleExecuteWorkflow}
+        orphanCount={orphanCount}
+        onCleanOrphans={handleCleanOrphans}
+        onReset={handleResetLayout}
       />
+      {confirmDialog}
       {configError && (
-        <div style={{ position: 'absolute', top: 12, right: 24, zIndex: 20, padding: '6px 10px', borderRadius: 8, background: '#fff7ed', border: '1px solid #fed7aa', color: '#9a3412', fontSize: 11 }}>
-          Workflow đang dùng cấu hình cục bộ: {configError}
+        <div className="wf-notice" role="status">
+          Đang dùng cấu hình mặc định vì chưa tải được cấu hình từ máy chủ nội bộ: {configError}
         </div>
       )}
 
       {/* TAB 1: Kịch Bản Liên Hoàn (React Flow Canvas) */}
-      {activeTab === 'chaining' && (
+      {active && activeTab === 'chaining' && (
         <div
           style={{
             width: '100%',
@@ -2089,24 +2149,16 @@ function WorkflowCanvas({ setActivePage }: { setActivePage?: (page: string) => v
         </div>
       )}
 
-      {/* TAB 2: Motion Control Studio Workspace */}
-      {activeTab === 'motion' && (
-        <div
-          style={{
-            width: '100%',
-            height: '100%',
-            position: 'relative',
-            display: 'flex',
-            flex: 1,
-            overflow: 'hidden',
-          }}
-        >
+      {/* TAB 2: Motion Control. Giữ sống khi sang tab / trang khác: nguyên liệu, kết quả và lượt đang chạy nằm trong bộ nhớ. */}
+      <KeepAlive active={active && activeTab === 'motion'} className="wf-tabpane">
           <MotionControlWorkspace
+            active={active && activeTab === 'motion'}
+            headerSlot={headerSlot}
+            onRunningChange={setMotionRunning}
             projects={veoProjects}
             activeProject={activeVeoProject}
             onSelectProject={handleSelectVeoProject}
             onProjectCreated={handleMotionProjectCreated}
-            onOpenLibrary={() => setIsLibraryOpen(true)}
             onOpenPreviewModal={(videoUrl, title, prompt, referenceVideoUrl) => {
               setPreviewModalData({
                 isOpen: true,
@@ -2117,18 +2169,17 @@ function WorkflowCanvas({ setActivePage }: { setActivePage?: (page: string) => v
               })
             }}
           />
-        </div>
-      )}
+      </KeepAlive>
 
-      {/* TAB 3: Muse Canvas (Meta Muse, kết nối trực tiếp) */}
-      {activeTab === 'muse' && (
-        <div style={{ width: '100%', height: '100%', position: 'relative', display: 'flex', flex: 1, overflow: 'hidden' }}>
-          <MuseCanvasWorkspace onOpenSettings={setActivePage ? () => setActivePage('Cài đặt') : undefined} />
+      {/* TAB 3: Muse Canvas (Meta Muse, kết nối trực tiếp). Gỡ khi ẩn được: project tự lưu, lượt đang chạy nằm ở museRuns. */}
+      {active && activeTab === 'muse' && (
+        <div className="wf-tabpane">
+          <MuseCanvasWorkspace headerSlot={headerSlot} onOpenSettings={setActivePage ? () => setActivePage('Cài đặt') : undefined} />
         </div>
       )}
 
       {/* Modal Cấu Hình Google Veo & Flow Project */}
-      {isVeoModalOpen && (
+      {active && isVeoModalOpen && (
         <VeoSetupModal
           isOpen={isVeoModalOpen}
           onClose={() => setIsVeoModalOpen(false)}
@@ -2146,7 +2197,7 @@ function WorkflowCanvas({ setActivePage }: { setActivePage?: (page: string) => v
 
       {/* Modal Thư Viện Video Đã Xuất */}
       {/* Modal Thư Viện Ảnh */}
-      {isImageLibraryOpen && (
+      {active && isImageLibraryOpen && (
         <ImageLibraryModal
           isOpen={isImageLibraryOpen}
           onClose={() => setIsImageLibraryOpen(false)}
@@ -2154,7 +2205,7 @@ function WorkflowCanvas({ setActivePage }: { setActivePage?: (page: string) => v
         />
       )}
 
-      {isLibraryOpen && (
+      {active && isLibraryOpen && (
         <VideoLibraryModal
           isOpen={isLibraryOpen}
           onClose={() => setIsLibraryOpen(false)}
@@ -2163,7 +2214,7 @@ function WorkflowCanvas({ setActivePage }: { setActivePage?: (page: string) => v
       )}
 
       {/* Modal Chọn Video từ Thư Viện để Gán vào Phân Cảnh Flow Studio */}
-      {Boolean(videoPickerState?.isOpen) && (
+      {active && Boolean(videoPickerState?.isOpen) && (
         <VeoVideoPickerModal
           isOpen={Boolean(videoPickerState?.isOpen)}
           onClose={() => setVideoPickerState(null)}
@@ -2178,7 +2229,7 @@ function WorkflowCanvas({ setActivePage }: { setActivePage?: (page: string) => v
       )}
 
       {/* Modal Toàn Cảnh Xem Video (Không bị cắt/crop) */}
-      {Boolean(previewModalData?.isOpen) && (
+      {active && Boolean(previewModalData?.isOpen) && (
         <VideoPlayerModal
           isOpen={Boolean(previewModalData?.isOpen)}
           onClose={handleClosePreviewModal}
@@ -2192,11 +2243,11 @@ function WorkflowCanvas({ setActivePage }: { setActivePage?: (page: string) => v
   )
 }
 
-export function WorkflowPage({ setActivePage }: { setActivePage?: (page: string) => void } = {}) {
+export function WorkflowPage(props: WorkflowPageProps) {
   return (
     <StudioErrorBoundary fallbackTitle="Lỗi hiển thị Workflow Studio">
       <ReactFlowProvider>
-        <WorkflowCanvas setActivePage={setActivePage} />
+        <WorkflowCanvas {...props} />
       </ReactFlowProvider>
     </StudioErrorBoundary>
   )

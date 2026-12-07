@@ -42,7 +42,7 @@ try {
   await vref.waitFor()
   await vref.locator('input[type=file]').setInputFiles(sample)
   await page.waitForFunction(() => /6\.0 s · /.test(document.querySelector('.react-flow__node-museVideoRef')?.textContent || ''), null, { timeout: 30000 })
-  await canvas.addNode('Ingredients')
+  await canvas.addNode('Tạo video Flow')
   const ingr = page.locator('.react-flow__node-museVideoIngredients')
   await ingr.waitFor()
   await canvas.move(ingr, 460)

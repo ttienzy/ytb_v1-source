@@ -4,6 +4,7 @@ import { Sidebar } from './components/layout/Sidebar'
 import { getDailyPublishingSummary } from './features/monitor/services/monitorApi'
 import type { PublisherDailySummary } from './features/monitor/types'
 import { DashboardPage } from './features/dashboard/DashboardPage'
+import { KeepAlive } from './shared/KeepAlive'
 
 const BgmPage = lazy(() => import('./features/bgm/BgmPage').then(module => ({ default: module.BgmPage })))
 const DiscoverPage = lazy(() => import('./features/discover/DiscoverPage').then(module => ({ default: module.DiscoverPage })))
@@ -23,6 +24,18 @@ const WorkflowPage = lazy(() => import('./features/workflow/WorkflowPage').then(
 const CampaignPage = lazy(() => import('./features/campaign/CampaignPage').then(module => ({ default: module.CampaignPage })))
 import { HELP_OPEN_EVENT, type HelpTarget } from './features/help/openHelp'
 const HelpDrawer = lazy(() => import('./features/help/components/HelpDrawer').then(module => ({ default: module.HelpDrawer })))
+
+function PageLoading() {
+  return (
+    <section className="empty-state" aria-live="polite">
+      <div className="empty-illustration">
+        <Loader2 size={28} className="spinning" />
+      </div>
+      <h2>Đang mở công cụ</h2>
+      <p>Đang tải mô-đun cần thiết…</p>
+    </section>
+  )
+}
 
 const PUBLISHER_PAGES = new Set(['Lên lịch Pippit', 'Lên lịch Youtube'])
 
@@ -178,19 +191,8 @@ export function App() {
           </div>
         </header>
 
-        <Suspense
-          fallback={(
-            <div className="content-wrap">
-              <section className="empty-state" aria-live="polite">
-                <div className="empty-illustration">
-                  <Loader2 size={28} className="spinning" />
-                </div>
-                <h2>Đang mở công cụ</h2>
-                <p>Đang tải mô-đun cần thiết…</p>
-              </section>
-            </div>
-          )}
-        >
+        {activePage !== 'Canvas AI' && (
+        <Suspense fallback={<div className="content-wrap"><PageLoading /></div>}>
         <div className="content-wrap">
           {activePage === 'Khám Phá Kênh' ? (
             <DiscoverPage
@@ -211,8 +213,6 @@ export function App() {
             <VeoStudioPage setActivePage={setActivePage} />
           ) : activePage === 'Muse Studio' ? (
             <MuseStudioPage setActivePage={setActivePage} />
-          ) : activePage === 'Canvas AI' ? (
-            <WorkflowPage setActivePage={setActivePage} />
           ) : activePage === 'Chiến dịch AI' ? (
             <CampaignPage />
           ) : activePage === 'Lên lịch Pippit' ? (
@@ -245,6 +245,13 @@ export function App() {
           )}
         </div>
         </Suspense>
+        )}
+        {/* Canvas AI giữ sống khi sang trang khác: sơ đồ, ảnh, kịch bản và job đang chờ nằm trong bộ nhớ của trang. */}
+        <KeepAlive active={activePage === 'Canvas AI'} className="content-wrap">
+          <Suspense fallback={<PageLoading />}>
+            <WorkflowPage active={activePage === 'Canvas AI'} setActivePage={setActivePage} />
+          </Suspense>
+        </KeepAlive>
       </main>
 
       {/* Channel Health & Daily Status Modal */}

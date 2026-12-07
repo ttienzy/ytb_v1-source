@@ -20,7 +20,6 @@ export interface MotionOutputNodeData {
   onRetryVariant?: (variantIndex: number) => void
   referenceVideoUrl?: string | null
   showReferenceComparison?: boolean
-  onRun?: () => void
   onOpenPreviewModal?: (videoUrl: string) => void
   onOpenInspector?: () => void
 }
@@ -680,46 +679,6 @@ export function MotionOutputNode({ data, selected }: NodeProps) {
           </div>
         )}
 
-        {/* Run / Generate Button */}
-        <button
-          type="button"
-          disabled={!isReady || isRunning}
-          onClick={() => nodeData.onRun?.()}
-          style={{
-            width: '100%',
-            padding: '9px 12px',
-            borderRadius: '6px',
-            border: 'none',
-            background: !isReady || isRunning ? '#94A3B8' : 'linear-gradient(135deg, #4F46E5 0%, #7C3AED 100%)',
-            color: '#FFFFFF',
-            fontSize: '12.5px',
-            fontWeight: 700,
-            cursor: !isReady || isRunning ? 'not-allowed' : 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '8px',
-            boxShadow: !isReady || isRunning ? 'none' : '0 2px 8px rgba(79, 70, 229, 0.35)',
-            transition: 'all 0.15s ease',
-          }}
-        >
-          {isRunning ? (
-            <>
-              <RotateCw size={15} className="animate-spin" />
-              <span>Đang tạo video...</span>
-            </>
-          ) : nodeData.runError ? (
-            <>
-              <RotateCw size={15} />
-              <span>{nodeData.runError.retryable ? 'Thử Lại' : 'Chạy Lại Sau Khi Sửa'}</span>
-            </>
-          ) : (
-            <>
-              <Sparkles size={15} />
-              <span>Tạo Video Ngay</span>
-            </>
-          )}
-        </button>
       </div>
     </div>
   )
