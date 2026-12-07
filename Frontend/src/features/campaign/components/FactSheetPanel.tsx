@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Loader2, Save, ScanSearch, Square, Undo2 } from 'lucide-react'
 import { cancelRun, editArtifact, fetchArtifactJson, planRun, previewStepPrompt } from '../services/campaignApi.ts'
 import {
-  MOTION_TEXT, PATTERN_LABEL, describeElement, errorMessage, linesToList, listToLines, planSummary, reasonText, riskBadge,
+  MOTION_TEXT, PATTERN_LABEL, blockersText, describeElement, errorMessage, linesToList, listToLines, planSummary, reasonText, riskBadge,
 } from '../services/campaignView.ts'
 import type { ArtifactView, CampaignState, FactSheet, Plan, PromptPreview } from '../types.ts'
+import { useUnsaved } from '../hooks/useUnsaved.ts'
 import { AutoText, Badge, Fold } from './Common.tsx'
 import { PromptEditor } from './PromptEditor.tsx'
 
@@ -39,7 +40,8 @@ export function FactSheetPanel({ campaignId, state, artifacts, busy, onChanged, 
   const params = step?.params ?? {}
   const selectedId = element?.selected_artifact_id ?? null
   const selectedArt = artifacts.find(a => a.id === selectedId)
-  const running = !!state.active_exec || !!element?.active_run
+  const runningHere = !!element?.active_run
+  const running = !!state.active_exec || runningHere      // cả chiến dịch đang bận: chỉ để khóa nút
 
   const [saved, setSaved] = useState<FactSheet | null>(null)
   const [draft, setDraft] = useState<FactSheet>(EMPTY)
@@ -63,7 +65,7 @@ export function FactSheetPanel({ campaignId, state, artifacts, busy, onChanged, 
     let alive = true
     if (element?.blockers.length) {            // thiếu đầu vào: không gọi mạng, báo luôn lý do
       setPreview(null)
-      setPreviewError('Chưa đủ đầu vào: ' + element.blockers.map(b => `${b.dep}: ${b.reason}`).join('; '))
+      setPreviewError('Còn thiếu: ' + blockersText(element.blockers))
       setPlan(null)
       return
     }
@@ -86,6 +88,7 @@ export function FactSheetPanel({ campaignId, state, artifacts, busy, onChanged, 
     } catch (e) { onError(errorMessage(e)) } finally { setSaving(false) }
   }
 
+  useUnsaved('fact_sheet', 'Hồ sơ áo', dirty)
   const blocked = element?.state === 'blocked' && !selectedId
   const stale = element?.state === 'stale'
   const needsRun = !selectedId || stale
@@ -103,7 +106,7 @@ export function FactSheetPanel({ campaignId, state, artifacts, busy, onChanged, 
         <div className="cp-head-actions">
         <Badge badge={describeElement(element)} />
         {selectedId && <Badge badge={{ label: selectedArt?.meta?.manual ? 'Đã sửa tay' : 'Bản Gemini', tone: 'info' }} />}
-        {running ? (
+        {runningHere ? (
           <>
             <span className="cp-running"><Loader2 size={15} className="spinning" /> Gemini đang phân tích…</span>
             <button type="button" className="btn-g cp-small" onClick={() => void cancelRun(campaignId).then(onChanged).catch(e => onError(errorMessage(e)))}>
@@ -111,8 +114,8 @@ export function FactSheetPanel({ campaignId, state, artifacts, busy, onChanged, 
             </button>
           </>
         ) : (
-          <button type="button" className={`${needsRun ? 'btn-p' : 'btn-g'} cp-small`} disabled={busy || blocked} onClick={() => void onRun('fact_sheet')}
-                  title={planSummary(plan) || undefined}>
+          <button type="button" className={`${needsRun ? 'btn-p' : 'btn-g'} cp-small`} disabled={busy || blocked || running} onClick={() => void onRun('fact_sheet')}
+                  title={running ? 'Đang có việc khác chạy, chờ xong đã' : planSummary(plan) || undefined}>
             <ScanSearch size={14} /> {!selectedId ? 'Phân tích bằng Gemini' : stale ? 'Phân tích lại (đầu vào đã đổi)' : 'Phân tích lại'}
           </button>
         )}
@@ -135,7 +138,7 @@ export function FactSheetPanel({ campaignId, state, artifacts, busy, onChanged, 
 
           <div className="cp-commerce-card" data-testid="commerce-angle-card">
             <div className="cp-commerce-head">
-              <strong>Thẻ Góc Bán Hàng (Commerce Angle)</strong>
+              <strong>Góc bán hàng</strong>
               <div className="cp-commerce-tags">
                 {(draft.vibe_tags ?? []).map(tag => <span key={tag} className="cp-chip is-active">{tag}</span>)}
               </div>
@@ -172,7 +175,7 @@ export function FactSheetPanel({ campaignId, state, artifacts, busy, onChanged, 
           </div>
 
           <div className="cp-folds">
-            <Fold title="Chỉnh góc bán hàng, rào cản & vibe" meta={`${(draft.selling_angles ?? []).length} góc · ${(draft.buyer_objections ?? []).length} rào cản`} testId="fold-commerce-edit">
+            <Fold title="Sửa góc bán hàng, rào cản, phong cách" meta={`${(draft.selling_angles ?? []).length} góc · ${(draft.buyer_objections ?? []).length} rào cản`} testId="fold-commerce-edit">
               <div className="cp-form cp-form-2">
                 <label className="cp-field">
                   <span>Góc bán hàng (mỗi dòng một ý)</span>
@@ -183,7 +186,7 @@ export function FactSheetPanel({ campaignId, state, artifacts, busy, onChanged, 
                   <AutoText label="Rào cản" value={listToLines(draft.buyer_objections)} onChange={v => set('buyer_objections', linesToList(v))} minRows={3} />
                 </label>
                 <label className="cp-field">
-                  <span>Vibe / Aesthetic (mỗi dòng một thẻ)</span>
+                  <span>Phong cách (mỗi dòng một thẻ)</span>
                   <AutoText label="Vibe" value={listToLines(draft.vibe_tags)} onChange={v => set('vibe_tags', linesToList(v))} minRows={2} />
                 </label>
                 <label className="cp-field">
@@ -192,7 +195,7 @@ export function FactSheetPanel({ campaignId, state, artifacts, busy, onChanged, 
                 </label>
               </div>
             </Fold>
-            <Fold title="Thông số kỹ thuật cho AI (Ground Truth)" meta={[draft.category, draft.color, draft.fit].filter(Boolean).join(' · ') || 'khóa sự thật sản phẩm'} testId="fold-tech-specs">
+            <Fold title="Thông số kỹ thuật cho AI" meta={[draft.category, draft.color, draft.fit].filter(Boolean).join(' · ') || 'khóa sự thật sản phẩm'} testId="fold-tech-specs">
               <div className="cp-form cp-form-dense">
                 {TEXT_FIELDS.map(f => (
                   <label key={f.key} className="cp-field">

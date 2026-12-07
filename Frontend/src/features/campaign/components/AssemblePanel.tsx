@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { AlertTriangle, Check, Circle, Film, Loader2, Mic, Square } from 'lucide-react'
 import { API_URL } from '../../../shared/constants.ts'
 import { artifactUrl, cancelRun, fetchArtifactJson, planRun, reroll, setParams } from '../services/campaignApi.ts'
-import { describeElement, errorMessage, planBlocker, progressText } from '../services/campaignView.ts'
+import { friendlyReason, describeElement, errorMessage, planBlocker, progressText } from '../services/campaignView.ts'
 import type { ArtifactView, AudioMode, CampaignState, EndingMode, Plan, ScriptDoc, Tier } from '../types.ts'
 import { Badge } from './Common.tsx'
 import { DownloadMenu } from './DownloadMenu.tsx'
@@ -41,7 +41,8 @@ export function AssemblePanel({ campaignId, state, artifacts, busy, onChanged, o
   const voiceEl = voiceStep?.elements[0]
   const assembleEl = assembleStep?.elements[0]
   const voiceId = String(voiceStep?.params.voice_id ?? '')
-  const running = !!state.active_exec || !!voiceEl?.active_run || !!assembleEl?.active_run
+  const runningHere = !!voiceEl?.active_run || !!assembleEl?.active_run
+  const running = !!state.active_exec || runningHere      // cả chiến dịch đang bận: chỉ để khóa nút
 
   const [options, setOptions] = useState<VoiceOption[]>([])
   const [voiceNote, setVoiceNote] = useState('')
@@ -273,6 +274,18 @@ export function AssemblePanel({ campaignId, state, artifacts, busy, onChanged, o
               : 'Nhạc tự lặp cho đủ độ dài, tự nhỏ đi khi có tiếng đọc và mờ dần ở cuối.'}
           </p>
         </div>
+        {finalVideo && (
+          <HookMultiplierPanel
+            campaignId={campaignId}
+            videoId={finalVideo.id}
+            hasVideo={!!finalVideo}
+            isFresh={assembleEl?.state === 'fresh' || assembleEl?.state === 'pinned'}
+            defaultAudioMode={audioMode}
+            defaultEndingMode={endingMode}
+            defaultCtaText={ctaText}
+            onError={onError}
+          />
+        )}
       </section>
 
       <section className="cp-card cp-export">
@@ -286,17 +299,17 @@ export function AssemblePanel({ campaignId, state, artifacts, busy, onChanged, o
           <CheckItem ok={!voiceNeeded || voiceReady}>{!voiceNeeded ? 'Không cần đọc lời thoại' : `Lời thoại đã đọc xong${voiceEl?.state === 'stale' ? ' (lời đã đổi, cần đọc lại)' : ''}`}</CheckItem>
         </ul>
 
-        {running ? (
+        {runningHere ? (
           <div className="cp-row">
             <span className="cp-running"><Loader2 size={15} className="spinning" /> {progressText(assembleEl?.progress) || 'Đang xử lý…'}</span>
             <button type="button" className="btn-g cp-small" onClick={() => void cancelRun(campaignId).then(onChanged)}><Square size={13} /> Hủy</button>
           </div>
         ) : (
-          <button type="button" className="btn-p cp-wide-btn" data-testid="run-assemble" disabled={busy || !!blocker || (voiceNeeded && !voiceId)} onClick={() => void rerunAssemble()}>
+          <button type="button" className="btn-p cp-wide-btn" data-testid="run-assemble" disabled={busy || running || !!blocker || (voiceNeeded && !voiceId)} onClick={() => void rerunAssemble()}>
             <Film size={15} /> {finalVideo ? 'Ghép lại video' : 'Ghép video hoàn chỉnh'}
           </button>
         )}
-        {blocker && !running && <p className="cp-note">{blocker.reason}</p>}
+        {blocker && !running && !(voiceNeeded && !voiceId) && <p className="cp-note">{friendlyReason(blocker.reason)}</p>}
         {voiceNeeded && !voiceId && !running && <p className="cp-note">Chọn một giọng đọc để ghép (hoặc chuyển chế độ âm thanh sang Chỉ nhạc nền / Tắt tiếng).</p>}
         {assembleEl?.last_run?.state === 'error' && <p className="cp-error-inline">Ghép lỗi: {assembleEl.last_run.error}</p>}
 
@@ -308,16 +321,6 @@ export function AssemblePanel({ campaignId, state, artifacts, busy, onChanged, o
               <span>{meta.with_voice ? 'có tiếng đọc' : 'không có tiếng đọc'}{Array.isArray(meta.bgm) && meta.bgm.length ? ` · nhạc: ${(meta.bgm as string[]).join(', ')}` : ' · không nhạc nền'}</span>
             </div>
             <DownloadMenu campaignId={campaignId} videoId={finalVideo.id} fileName={`${state.campaign?.name ?? 'video'}.mp4`} watermarkTool={wmTool} onError={onError} />
-            <HookMultiplierPanel
-              campaignId={campaignId}
-              videoId={finalVideo.id}
-              hasVideo={!!finalVideo}
-              isFresh={assembleEl?.state === 'fresh' || assembleEl?.state === 'pinned'}
-              defaultAudioMode={audioMode}
-              defaultEndingMode={endingMode}
-              defaultCtaText={ctaText}
-              onError={onError}
-            />
           </div>
         ) : (
           <div className="cp-placeholder cp-final-empty">Video sẽ hiện ở đây sau khi ghép.</div>

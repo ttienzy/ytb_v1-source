@@ -3,6 +3,7 @@ import { Check } from 'lucide-react'
 import { setParams } from '../services/campaignApi.ts'
 import { HOOK_TYPE_LABEL, ROLE_LABEL, errorMessage, fillEmpty } from '../services/campaignView.ts'
 import type { CampaignState, FormatSummary, SuggestResult } from '../types.ts'
+import { useUnsaved } from '../hooks/useUnsaved.ts'
 import { SaveBar } from './Common.tsx'
 import { SuggestButton } from './SuggestButton.tsx'
 
@@ -41,6 +42,7 @@ export function BriefPanel({ campaignId, state, onChanged, onError }: Common) {
       left.length ? `Còn trống: ${left.join(', ')}.` : ''].filter(Boolean).join(' '))
   }
   const dirty = keys.some(k => (draft[k] ?? '') !== (saved[k] ?? ''))
+  useUnsaved('brief', 'Brief', dirty)
   const save = async () => {
     setSaving(true)
     try {
@@ -67,11 +69,11 @@ export function BriefPanel({ campaignId, state, onChanged, onError }: Common) {
           </label>
         ))}
         <label className="cp-field">
-          <span>Mục tiêu phễu</span>
+          <span>Mục tiêu</span>
           <select value={draft.funnel_goal ?? 'gmv_max'} onChange={e => setDraft({ ...draft, funnel_goal: e.target.value })}>
-            <option value="gmv_max">Chốt đơn (GMV Max / Problem-Solution)</option>
-            <option value="view">Hút View Organic (Lookbook / Trend)</option>
-            <option value="aov">Tăng giá trị đơn (Mix & Match)</option>
+            <option value="gmv_max">Chốt đơn</option>
+            <option value="view">Kéo lượt xem</option>
+            <option value="aov">Bán kèm nhiều món</option>
           </select>
         </label>
         <label className="cp-field">
@@ -92,8 +94,8 @@ export function BriefPanel({ campaignId, state, onChanged, onError }: Common) {
       </div>
       {suggestNote && <p className="cp-note">{suggestNote}</p>}
       {dirty
-        ? <SaveBar saving={saving} onSave={() => void save()} onUndo={() => { setDraft(JSON.parse(savedJson)); setSuggested([]) }} note="Đổi brief làm kịch bản thành “Cũ”." />
-        : <p className="cp-note">Đổi brief sẽ làm kịch bản thành “Cũ”; kết quả cũ không bị xóa.</p>}
+        ? <SaveBar saving={saving} onSave={() => void save()} onUndo={() => { setDraft(JSON.parse(savedJson)); setSuggested([]) }} note="Đổi brief thì nên viết lại kịch bản." />
+        : <p className="cp-note">Đổi brief thì nên viết lại kịch bản; bản hiện tại không bị xóa.</p>}
     </section>
   )
 }
@@ -101,11 +103,13 @@ export function BriefPanel({ campaignId, state, onChanged, onError }: Common) {
 // ── Format ────────────────────────────────────────────────────────────────────
 interface FormatProps extends Common {
   formats: FormatSummary[]
+  /** Danh sách chưa tải được (đang tải hoặc lỗi). */
+  loading: boolean
   busy: boolean
 }
 
 /** Chọn format quảng cáo: bản thiết kế có sẵn (số cảnh, shot, giây, máy quay). Kịch bản chỉ điền nội dung vào khung này. */
-export function FormatPanel({ campaignId, state, formats, busy, onChanged, onError }: FormatProps) {
+export function FormatPanel({ campaignId, state, formats, loading, busy, onChanged, onError }: FormatProps) {
   const step = state.blocks.flatMap(b => b.steps).find(s => s.key === 'format')
   const current = String(step?.params.format_id ?? '')
   const running = !!state.active_exec
@@ -116,12 +120,12 @@ export function FormatPanel({ campaignId, state, formats, busy, onChanged, onErr
     <section className="cp-card" data-testid="format-panel">
       <header className="cp-card-head">
         <div className="cp-head-title">
-          <h3>Format quảng cáo</h3>
-          <span className="cp-head-sub">Chọn kiểu video người xem đang quen; số shot, thời lượng và máy quay đi theo format. Đổi format làm kịch bản thành “Cũ”.</span>
+          <h3>Kiểu video</h3>
+          <span className="cp-head-sub">Kiểu video quyết định số shot, thời lượng và máy quay. Đổi kiểu thì nên viết lại kịch bản.</span>
         </div>
       </header>
-      {formats.length === 0 && <p className="cp-empty">Không tải được danh sách format (backend cũ?).</p>}
-      <ul className="cp-cards" role="radiogroup" aria-label="Format quảng cáo">
+      {formats.length === 0 && <p className="cp-empty">{loading ? 'Đang tải danh sách kiểu video…' : 'Chưa có kiểu video nào.'}</p>}
+      <ul className="cp-cards" role="radiogroup" aria-label="Kiểu video">
         {formats.map(f => {
           const on = f.id === current
           return (
@@ -135,8 +139,8 @@ export function FormatPanel({ campaignId, state, formats, busy, onChanged, onErr
                 <span className="cp-choice-body">{f.desc_vi}</span>
                 <span className="cp-row">
                   <span className="cp-tag">{f.scenes} cảnh</span><span className="cp-tag">{f.shots} shot</span><span className="cp-tag">≈{f.total_seconds} giây</span>
-                  {f.mode === 'motion' && <span className="cp-badge cp-tone-info">Motion Control 1 lượt</span>}
-                  {f.id === 'modular_gmv_max' && <span className="cp-badge cp-tone-ok">Chuẩn GMV Max</span>}
+                  {f.mode === 'motion' && <span className="cp-badge cp-tone-info">Theo video mẫu</span>}
+                  {f.id === 'modular_gmv_max' && <span className="cp-badge cp-tone-ok">Hợp quảng cáo chốt đơn</span>}
                 </span>
                 {f.best_for_vi && <span className="cp-note">Hợp: {f.best_for_vi}</span>}
               </label>

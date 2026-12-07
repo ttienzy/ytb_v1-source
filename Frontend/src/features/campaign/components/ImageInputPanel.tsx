@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, Loader2, Save, Trash2, Undo2, UploadCloud } from
 import { artifactUrl, setInputFiles, uploadImage } from '../services/campaignApi.ts'
 import { bundleMembers, describeElement, errorMessage } from '../services/campaignView.ts'
 import type { ArtifactView, BundleMember, CampaignState } from '../types.ts'
+import { useUnsaved } from '../hooks/useUnsaved.ts'
 import { Badge } from './Common.tsx'
 
 interface Props {
@@ -47,6 +48,7 @@ export function ImageInputPanel({ campaignId, stepKey, title, hint, roles, maxIm
   }, [saved])
 
   const dirty = !sameList(draft, saved)
+  useUnsaved(stepKey, title, dirty)
   const filenameOf = (id: string) => artifacts.find(a => a.id === id)?.meta?.filename || id.slice(0, 6)
   const single = maxImages === 1
   const canAdd = draft.length < maxImages
@@ -160,7 +162,7 @@ export function ImageInputPanel({ campaignId, stepKey, title, hint, roles, maxIm
           </button>
         </div>
       ) : saved.length > 0 && (
-        <p className="cp-note">Đổi ảnh đã lưu sẽ làm các bước sau thành “Cũ”; kết quả cũ không bị xóa.</p>
+        <p className="cp-note">Đổi ảnh thì các bước sau nên làm lại; kết quả hiện tại không bị xóa.</p>
       )}
     </section>
   )

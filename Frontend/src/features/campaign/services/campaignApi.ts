@@ -180,17 +180,15 @@ export const listFormats = () =>
   request<{ formats: FormatSummary[] }>('/formats', undefined, 'tải danh sách format').then(r => r.formats)
 
 // ── kiểm tra backend ──────────────────────────────────────────────────────────
-/** null nếu backend không có /meta (bản rất cũ) hoặc không gọi được. */
+/** null = backend trả lời nhưng KHÔNG có /meta (bản rất cũ). Không gọi được thì ném lỗi: đó là mất kết nối, không phải bản cũ. */
 export async function getBackendMeta(): Promise<{ executors: string[]; gated_steps: string[] } | null> {
-  try {
-    const res = await fetch(`${BASE}/meta`)
-    return res.ok ? await res.json() : null
-  } catch {
-    return null
-  }
+  const res = await fetch(`${BASE}/meta`)
+  if (res.status === 404) return null
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  return res.json()
 }
 
-// ── bản tải phụ & Hook Multiplier (0 credit Flow) ────────────────────────────
+// ── bản tải phụ & biến thể mở đầu (0 credit Flow) ────────────────────────────
 export const getExports = (id: string) => request<ExportStatus>(`/${id}/exports`, undefined, 'xem các bản tải')
 export const startExport = (id: string, variant: ExportVariant) =>
   request<ExportStatus>(`/${id}/exports/${variant}`, json('POST'), 'tạo bản tải')

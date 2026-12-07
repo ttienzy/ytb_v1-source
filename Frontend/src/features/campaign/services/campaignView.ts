@@ -16,6 +16,28 @@ export const IMPLEMENTED_STEPS = new Set([
   'brief', 'format', 'script', 'scene_anchor', 'clip', 'voice', 'assemble', 'export_pack',
 ])
 
+// ── chữ cho "thiếu đầu vào" ──────────────────────────────────────────────────
+export const STEP_NAME: Record<string, string> = {
+  garment_source: 'ảnh sản phẩm', fact_sheet: 'hồ sơ áo', cast: 'ảnh nhân vật', cast_profile: 'hồ sơ nhân vật', cast_sheet: 'ảnh mẫu nhân vật',
+  scene_set: 'cảnh quay', style: 'phong cách', scene_plate: 'ảnh bối cảnh', brief: 'brief', format: 'kiểu video', script: 'kịch bản',
+  scene_anchor: 'khung chốt cảnh', clip: 'clip', voice: 'giọng đọc', assemble: 'video ghép', export_pack: 'gói đăng bài',
+}
+const REASON: Record<string, string> = { 'chưa có kết quả': 'chưa có', 'chưa có danh sách phần tử': 'chưa có' }
+
+export const depName = (dep: string): string => STEP_NAME[dep.replace(/\[.*$/, '')] ?? dep
+
+/** [{dep:'cast_sheet',reason:'chưa duyệt'}] -> "ảnh mẫu nhân vật chưa duyệt". */
+export function blockersText(blockers: { dep: string; reason: string }[]): string {
+  return [...new Set(blockers.map(b => `${depName(b.dep)} ${REASON[b.reason] ?? b.reason}`))].join(', ')
+}
+
+/** Lý do dạng "voice: chưa có kết quả" từ backend -> "giọng đọc chưa có". */
+export function friendlyReason(text: string): string {
+  return text
+    .replace(new RegExp(`\\b(${Object.keys(STEP_NAME).join('|')})(?:\\[[^\\]]*\\])?:\\s*`, 'g'), (_, key: string) => `${STEP_NAME[key]} `)
+    .replace(/chưa có (kết quả|danh sách phần tử)/g, 'chưa có')
+}
+
 const REASON_TEXT: Record<string, string> = {
   prompt: 'prompt',
   tier: 'độ phân giải 360p/720p',
@@ -27,7 +49,7 @@ const REASON_TEXT: Record<string, string> = {
   'inputs.garment_source': 'ảnh sản phẩm',
   'inputs.cast': 'ảnh nhân vật',
   'inputs.cast_profile': 'hồ sơ nhân vật',
-  'inputs.cast_sheet': 'cast sheet đã duyệt',
+  'inputs.cast_sheet': 'ảnh mẫu nhân vật đã duyệt',
   'inputs.scene_set': 'các cảnh',
   'inputs.style': 'phong cách',
   'inputs.scene_plate': 'ảnh bối cảnh',
@@ -64,14 +86,14 @@ export function describeElement(el: ElementState | undefined): Badge {
   if (!el) return { label: 'Chưa có', tone: 'muted' }
   if (el.active_run) return { label: 'Đang chạy', tone: 'info' }
   if (el.state === 'blocked') {
-    return { label: 'Chờ đầu vào', tone: 'muted', hint: el.blockers.map(b => `${b.dep}: ${b.reason}`).join('; ') }
+    return { label: 'Chờ đầu vào', tone: 'muted', hint: blockersText(el.blockers) }
   }
   if (el.state === 'missing') return { label: 'Chưa có', tone: 'muted' }
-  if (el.state === 'pinned') return { label: el.stale ? 'Ghim (đã cũ)' : 'Ghim', tone: 'info' }
+  if (el.state === 'pinned') return { label: el.stale ? 'Ghim (đầu vào đã đổi)' : 'Ghim', tone: 'info' }
   if (el.state === 'stale') {
-    return { label: 'Cũ', tone: 'warn', hint: 'Đổi: ' + (el.reasons.map(reasonText).join(', ') || 'đầu vào') }
+    return { label: 'Đầu vào đã đổi', tone: 'warn', hint: 'Đổi: ' + (el.reasons.map(reasonText).join(', ') || 'đầu vào') }
   }
-  return { label: 'Mới', tone: 'ok' }
+  return { label: 'Đã có', tone: 'ok' }
 }
 
 export function describeGate(gate: ElementState['gate']): Badge | null {
@@ -79,64 +101,6 @@ export function describeGate(gate: ElementState['gate']): Badge | null {
   if (gate === 'need_approval') return { label: 'Cần duyệt', tone: 'warn' }
   if (gate === 'rejected') return { label: 'Đã từ chối', tone: 'bad' }
   return null
-}
-
-/** Sơ đồ 3 Chặng chuẩn Marketing Thời trang (Chặng 1: Sản phẩm & Chiến lược -> Chặng 2: Look & Kịch bản -> Chặng 3: Clip & Biến thể). */
-export interface CampaignStageDef {
-  id: 1 | 2 | 3
-  title: string
-  subtitle: string
-  stepKeys: string[]
-}
-
-export const CAMPAIGN_STAGES: CampaignStageDef[] = [
-  {
-    id: 1,
-    title: 'Sản phẩm & Chiến lược',
-    subtitle: 'Ảnh áo · Góc bán hàng · Brief & Format',
-    stepKeys: ['garment_source', 'fact_sheet', 'brief', 'format'],
-  },
-  {
-    id: 2,
-    title: 'Dựng Look & Kịch bản',
-    subtitle: 'AI KOC · Cảnh & Look Card · Kịch bản',
-    stepKeys: ['cast', 'cast_profile', 'cast_sheet', 'scene_set', 'style', 'scene_anchor', 'script'],
-  },
-  {
-    id: 3,
-    title: 'Clip & Xưởng Biến Thể',
-    subtitle: 'Flow Clip / Motion · Safe-Zone · Hook Multiplier',
-    stepKeys: ['clip', 'assemble', 'export_pack'],
-  },
-]
-
-export function stageBadge(blocks: BlockView[], stage: CampaignStageDef): Badge {
-  const els = blocks
-    .flatMap(b => b.steps)
-    .filter(s => stage.stepKeys.includes(s.key) && IMPLEMENTED_STEPS.has(s.key))
-    .flatMap(s => s.elements)
-  if (els.length === 0) return { label: 'Chờ đầu vào', tone: 'muted' }
-  if (els.some(e => e.active_run)) return { label: 'Đang chạy', tone: 'info' }
-  if (els.some(e => e.gate === 'need_approval')) return { label: 'Cần duyệt', tone: 'warn' }
-  if (els.some(e => e.state === 'stale')) return { label: 'Cũ', tone: 'warn' }
-  if (els.some(e => e.state === 'missing')) return { label: 'Chưa đủ', tone: 'muted' }
-  if (els.some(e => e.state === 'blocked')) return { label: 'Chờ bước trước', tone: 'muted' }
-  return { label: 'Sẵn sàng', tone: 'ok' }
-}
-
-/** Huy hiệu của cả khối, chỉ xét các bước đã có thực thi. */
-export function blockBadge(block: BlockView): Badge {
-  const steps = block.steps.filter(s => IMPLEMENTED_STEPS.has(s.key))
-  if (steps.length === 0) return { label: 'Sắp có', tone: 'muted' }
-  const els = steps.flatMap(s => s.elements)
-  // Chưa có phần tử nào (vd. khung chốt cảnh khi chưa có cảnh): trước đây rơi xuống cuối và báo nhầm "Xong".
-  if (els.length === 0) return { label: 'Chờ đầu vào', tone: 'muted' }
-  if (els.some(e => e.active_run)) return { label: 'Đang chạy', tone: 'info' }
-  if (els.some(e => e.gate === 'need_approval')) return { label: 'Cần duyệt', tone: 'warn' }
-  if (els.some(e => e.state === 'stale')) return { label: 'Cũ', tone: 'warn' }
-  if (els.some(e => e.state === 'missing')) return { label: 'Chưa có', tone: 'muted' }
-  if (els.some(e => e.state === 'blocked')) return { label: 'Chờ đầu vào', tone: 'muted' }
-  return { label: 'Xong', tone: 'ok' }
 }
 
 export function planSummary(plan: Plan | null): string {
@@ -159,7 +123,7 @@ export function planBlocker(plan: Plan | null, stepKey: string, elementKey: stri
 
 /** Backend không khởi chạy gì (exec_id rỗng): nói rõ lý do thay vì im lặng. */
 export function nothingToRunMessage(plan: Plan, target: string): string {
-  const reasons = plan.items.filter(i => i.step_key === target && NOT_RUNNABLE.includes(i.action)).map(i => i.reason)
+  const reasons = plan.items.filter(i => i.step_key === target && NOT_RUNNABLE.includes(i.action)).map(i => friendlyReason(i.reason))
   return reasons.length
     ? `Chưa chạy được (${[...new Set(reasons)].join('; ')}).`
     : 'Không có gì cần chạy: kết quả hiện tại đã là mới nhất.'
@@ -213,8 +177,7 @@ export function campaignInitial(name: string): string {
 
 export function formatTime(iso: string | null | undefined): string {
   if (!iso) return ''
-  const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  return parseServerTime(iso)?.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) ?? ''
 }
 
 /** Trạng thái run -> nhãn tiếng Việt cho sổ chạy. */

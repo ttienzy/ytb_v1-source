@@ -3,6 +3,7 @@ import { BookmarkPlus, Check, Trash2, UserCheck } from 'lucide-react'
 import { addCast, castFileUrl, deleteCast, listCast, useCast } from '../services/campaignApi.ts'
 import { bundleMembers, errorMessage } from '../services/campaignView.ts'
 import type { ArtifactView, CampaignState, CastItem } from '../types.ts'
+import type { Confirm } from '../../../shared/ConfirmDialog'
 
 interface Props {
   campaignId: string
@@ -11,10 +12,11 @@ interface Props {
   onChanged: () => Promise<void>
   onError: (message: string) => void
   onPreview: (src: string) => void
+  confirm: Confirm
 }
 
 /** Thư viện nhân vật dùng lại giữa các chiến dịch: lưới ảnh nhỏ, rê chuột để dùng/xóa, nhân vật đang dùng được đánh dấu. */
-export function CastLibrary({ campaignId, state, artifacts, onChanged, onError, onPreview }: Props) {
+export function CastLibrary({ campaignId, state, artifacts, onChanged, onError, onPreview, confirm }: Props) {
   const [items, setItems] = useState<CastItem[]>([])
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
@@ -45,7 +47,7 @@ export function CastLibrary({ campaignId, state, artifacts, onChanged, onError, 
   })
   const use = (id: string) => run(async () => { await useCast(campaignId, id); await onChanged() })
   const remove = (item: CastItem) => run(async () => {
-    if (!window.confirm(`Xóa “${item.name}” khỏi thư viện? (Chiến dịch đang dùng ảnh này không bị ảnh hưởng.)`)) return
+    if (!(await confirm({ title: `Xóa “${item.name}” khỏi thư viện?`, message: 'Chiến dịch đang dùng ảnh này không bị ảnh hưởng.', confirmLabel: 'Xóa', danger: true }))) return
     await deleteCast(item.id)
     await reload()
   })
@@ -85,7 +87,7 @@ export function CastLibrary({ campaignId, state, artifacts, onChanged, onError, 
           <button type="submit" className="btn-g cp-small" disabled={busy || !name.trim()}><BookmarkPlus size={13} /> Lưu vào thư viện</button>
         </form>
       )}
-      {!current.id && <p className="cp-note">Chọn ảnh nhân vật ở trên rồi lưu để thêm vào thư viện.</p>}
+      {!current.id && <p className="cp-note">Lưu ảnh nhân vật xong thì thêm vào thư viện được.</p>}
     </section>
   )
 }

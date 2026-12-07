@@ -189,8 +189,7 @@
   cursor: default;
 }
 
-.wfh-menu-list .is-danger:not(:disabled),
-.mc-dialog .wfh-danger {
+.wfh-menu-list .is-danger:not(:disabled) {
   color: #b91c1c;
 }
 

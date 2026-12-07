@@ -39,6 +39,8 @@ export default defineConfig({
   },
   renderer: {
     root: resolve('.'),
+    // Chờ file ghi xong mới đọc: đọc trúng lúc đang ghi (file rỗng) thì Vite giữ luôn bản rỗng, trang đó hỏng tới khi sửa lại file.
+    server: { watch: { awaitWriteFinish: { stabilityThreshold: 80, pollInterval: 20 } } },
     build: {
       rollupOptions: {
         input: resolve('index.html'),

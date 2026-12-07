@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  CAMPAIGN_STAGES, stageBadge,
   beatsFor, countSyllables, elementLabel, maxSyllables, sceneItems, sceneName,
-  blockBadge, bundleMembers, describeElement, describeGate, backendMismatch, errorMessage, fillEmpty, httpErrorMessage, isRunning, nothingToRunMessage, planBlocker, progressText, linesToList, listToLines, planSummary, reasonText, riskBadge,
+  blockersText, bundleMembers, formatTime, describeElement, describeGate, backendMismatch, errorMessage, fillEmpty, httpErrorMessage, isRunning, nothingToRunMessage, planBlocker, progressText, linesToList, listToLines, planSummary, reasonText, riskBadge,
   runStateBadge,
 } from '../services/campaignView.ts'
 import type { BlockView, ElementState, Plan } from '../types.ts'
@@ -24,11 +23,11 @@ const block = (n: number, steps: { key: string; elements: ElementState[] }[]): B
 
 test('describeElement explains why a step is stale in Vietnamese', () => {
   const b = describeElement(el({ state: 'stale', stale: true, reasons: ['prompt', 'inputs.cast'] }))
-  assert.equal(b.label, 'Cũ')
+  assert.equal(b.label, 'Đầu vào đã đổi')
   assert.equal(b.hint, 'Đổi: prompt, ảnh nhân vật')
   assert.equal(reasonText('inputs.scene_anchor[scene:2]'), 'khung chốt cảnh đã duyệt (cảnh 2)')
   assert.equal(describeElement(el({ state: 'missing' })).label, 'Chưa có')
-  assert.equal(describeElement(el({ state: 'pinned', stale: true })).label, 'Ghim (đã cũ)')
+  assert.equal(describeElement(el({ state: 'pinned', stale: true })).label, 'Ghim (đầu vào đã đổi)')
   assert.equal(describeElement(el({ active_run: 'r1' })).tone, 'info')
   assert.equal(describeElement(undefined).label, 'Chưa có')
 })
@@ -36,7 +35,7 @@ test('describeElement explains why a step is stale in Vietnamese', () => {
 test('blocked shows what is missing', () => {
   const b = describeElement(el({ state: 'blocked', blockers: [{ dep: 'cast_sheet', reason: 'chưa duyệt' }] }))
   assert.equal(b.label, 'Chờ đầu vào')
-  assert.equal(b.hint, 'cast_sheet: chưa duyệt')
+  assert.equal(b.hint, 'ảnh mẫu nhân vật chưa duyệt')
 })
 
 test('gate badges', () => {
@@ -46,20 +45,11 @@ test('gate badges', () => {
   assert.equal(describeGate(null), null)
 })
 
-test('blockBadge ignores steps that are not implemented yet', () => {
-  assert.equal(blockBadge(block(7, [{ key: 'clip_check', elements: [el({ state: 'blocked' })] }])).label, 'Sắp có')
-  const look = block(4, [{ key: 'cast_sheet', elements: [el({ gate: 'need_approval' })] }])
-  assert.equal(blockBadge(look).label, 'Cần duyệt')
-  assert.equal(blockBadge(block(4, [{ key: 'cast_sheet', elements: [el({ state: 'stale' })] }])).label, 'Cũ')
-  assert.equal(blockBadge(block(4, [{ key: 'cast_sheet', elements: [el({ active_run: 'r' })] }])).label, 'Đang chạy')
-  assert.equal(blockBadge(block(4, [{ key: 'cast_sheet', elements: [el({ gate: 'approved' })] }])).label, 'Xong')
-  assert.equal(blockBadge(block(1, [{ key: 'garment_source', elements: [el({ state: 'missing' })] }])).label, 'Chưa có')
-})
-
-test('blockBadge: khối chưa có phần tử nào không báo nhầm "Xong" (khung chốt cảnh khi chưa có cảnh)', () => {
-  const b = blockBadge(block(4, [{ key: 'scene_anchor', elements: [] }]))
-  assert.equal(b.label, 'Chờ đầu vào')
-  assert.notEqual(b.tone, 'ok')
+test('sổ chạy: giờ backend (UTC, không kèm múi giờ) hiện theo giờ máy', () => {
+  // Đã xảy ra 2026-12-07: hiện thẳng giờ UTC, lệch 7 tiếng ở Việt Nam.
+  const expected = new Date('2026-12-07T13:40:09Z').toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  assert.equal(formatTime('2026-12-07 13:40:09'), expected)
+  assert.equal(formatTime(null), '')
 })
 
 test('planSummary', () => {
@@ -93,11 +83,6 @@ test('riskBadge and line helpers', () => {
   assert.deepEqual(linesToList([' a ', '', ' b', ''].join(String.fromCharCode(10))), ['a', 'b'])
   assert.equal(listToLines(['x', 'y']), ['x', 'y'].join(String.fromCharCode(10)))
   assert.equal(listToLines(undefined), '')
-})
-
-test('blockBadge counts fact_sheet and style as implemented', () => {
-  assert.equal(blockBadge(block(1, [{ key: 'fact_sheet', elements: [el({ state: 'stale' })] }])).label, 'Cũ')
-  assert.equal(blockBadge(block(2, [{ key: 'style', elements: [el()] }, { key: 'cast', elements: [el({ state: 'missing' })] }])).label, 'Chưa có')
 })
 
 test('fillEmpty only fills blank fields and reports which', () => {

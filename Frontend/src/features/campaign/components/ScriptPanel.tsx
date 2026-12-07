@@ -39,7 +39,7 @@ export function ScriptPanel(props: Props) {
     <PlanStepShell<ScriptDoc> {...props} stepKey="script" kind="script" defaultTemplateId="system:script_v3" title="Kịch bản" runLabel="Viết kịch bản"
       adapt={adaptScriptDoc} incompatibleNote={LEGACY_SCRIPT_MSG}
       ownWarnings={w => w.where.startsWith('shot:')}
-      hint="Gemini xem cast sheet đã duyệt rồi điền hook, beat (hành động từng nhịp), lời thoại và chữ vào khung format. Số shot, thời lượng, máy quay do format đặt; bạn sửa từng shot được.">
+      hint="Gemini xem ảnh mẫu đã duyệt rồi điền hook, beat (hành động từng nhịp), lời thoại và chữ vào khung format. Số shot, thời lượng, máy quay do format đặt; bạn sửa từng shot được.">
       {({ draft, update, disabled, warnings }) => {
         const items = draft.items
         const idx = Math.max(0, items.findIndex(s => s.key === selected))
@@ -83,7 +83,7 @@ export function ScriptPanel(props: Props) {
 
                 <div className="cp-shot-editor" data-testid={`plan-${s.key}`}>
                   <div className="cp-row">
-                    <strong className="cp-shot-key">{s.key}</strong>
+                    <strong className="cp-shot-key">Shot {idx + 1}</strong>
                     <span className="cp-tag">{ROLE_LABEL[s.role] ?? s.role}</span>
                     {!s.needs_face && <span className="cp-tag">không có mặt</span>}
                     <span className="cp-row cp-push">
@@ -148,7 +148,7 @@ export function ScriptPanel(props: Props) {
                     <label className="cp-field"><span>Chữ trên màn hình (2–6 từ)</span>
                       <AutoText label="Chữ trên màn hình" disabled={disabled} value={s.on_screen_text} onChange={v => patch(s.key, { on_screen_text: v })} /></label>
                   </div>
-                  <p className="cp-note">Sửa lời thoại và chữ không làm “Cũ” clip; sửa cảnh, thời lượng, máy quay, beat, chuyển động hay ảnh áo thì có.</p>
+                  <p className="cp-note">Sửa lời thoại và chữ không ảnh hưởng clip; sửa cảnh, thời lượng, máy quay, beat, chuyển động hay ảnh áo thì clip nên làm lại.</p>
                 </div>
               </>
             ) : <p className="cp-empty">Kịch bản chưa có shot nào.</p>}

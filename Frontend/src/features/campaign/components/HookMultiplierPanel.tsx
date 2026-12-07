@@ -104,7 +104,7 @@ export function HookMultiplierPanel({
   return (
     <div className="cp-group cp-hook-lab" data-testid="hook-multiplier-panel">
       <div className="cp-row">
-        <h4 className="cp-group-title"><Layers size={14} /> Hook Multiplier · Nhân bản biến thể test GMV Max <span className="cp-tag">0 credit</span></h4>
+        <h4 className="cp-group-title"><Layers size={14} /> Tạo biến thể mở đầu <span className="cp-tag">0 credit</span></h4>
         <div className="cp-row cp-push">
           <button
             type="button"

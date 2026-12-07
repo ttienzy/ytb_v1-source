@@ -4,19 +4,23 @@ import { errorMessage, isRunning } from '../services/campaignView.ts'
 import type { ArtifactView, CampaignState, RunView, Tier } from '../types.ts'
 
 const POLL_MS = 1500
+/** Không tải được (backend đang khởi động lại…): tự thử lại, người dùng không phải bấm gì. */
+export const RETRY_MS = 5000
 
-/** Tải trạng thái chiến dịch + ảnh + sổ chạy; tự cập nhật khi đang có lượt chạy. */
+/** Tải trạng thái chiến dịch + ảnh + sổ chạy; tự cập nhật khi đang có lượt chạy, tự thử lại khi mất kết nối. */
 export function useCampaign(campaignId: string | null, tier: Tier = 'draft') {
   const [state, setState] = useState<CampaignState | null>(null)
   const [artifacts, setArtifacts] = useState<ArtifactView[]>([])
   const [runs, setRuns] = useState<RunView[]>([])
   const [loading, setLoading] = useState(false)
+  /** Lỗi của thao tác (chạy, duyệt, lưu…): ở lại tới khi người dùng đóng. */
   const [error, setError] = useState('')
+  /** Lỗi khi tải trạng thái: tự hết khi tải lại được. */
+  const [loadError, setLoadError] = useState('')
   const currentId = useRef(campaignId)
   currentId.current = campaignId
   const currentTier = useRef(tier)
   currentTier.current = tier
-  const loadFailed = useRef(false)
   const seenExecErrorId = useRef<string | null>(null)
 
   const refresh = useCallback(async () => {
@@ -32,10 +36,9 @@ export function useCampaign(campaignId: string | null, tier: Tier = 'draft') {
         seenExecErrorId.current = r.last_exec.id
         setError(`Lượt chạy gặp lỗi: ${r.last_exec.error}`)
       }
-      // Chỉ xóa lỗi do chính việc tải gây ra; lỗi của thao tác (bấm chạy, duyệt...) phải ở lại đến khi người dùng đóng.
-      if (loadFailed.current) { loadFailed.current = false; setError('') }
+      setLoadError('')
     } catch (e) {
-      if (currentId.current === id) { loadFailed.current = true; setError(errorMessage(e)) }
+      if (currentId.current === id) setLoadError(errorMessage(e))
     }
   }, [])
 
@@ -44,6 +47,7 @@ export function useCampaign(campaignId: string | null, tier: Tier = 'draft') {
     setArtifacts([])
     setRuns([])
     setError('')
+    setLoadError('')
     seenExecErrorId.current = null
     if (!campaignId) return
     setLoading(true)
@@ -54,11 +58,12 @@ export function useCampaign(campaignId: string | null, tier: Tier = 'draft') {
   useEffect(() => { if (currentId.current) void refresh() }, [tier, refresh])
 
   const running = isRunning(state)
+  const failed = loadError !== ''
   useEffect(() => {
-    if (!running) return
-    const timer = setInterval(() => { void refresh() }, POLL_MS)
+    if (!running && !failed) return
+    const timer = setInterval(() => { void refresh() }, failed ? RETRY_MS : POLL_MS)
     return () => clearInterval(timer)
-  }, [running, refresh])
+  }, [running, failed, refresh])
 
-  return { state, artifacts, runs, loading, error, setError, refresh }
+  return { state, artifacts, runs, loading, error, setError, loadError, refresh }
 }

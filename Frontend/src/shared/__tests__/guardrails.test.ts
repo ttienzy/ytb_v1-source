@@ -81,3 +81,14 @@ test('lỗi tải danh sách tài khoản không được biến thành danh sá
       'và giữ trạng thái loading | error | ok (xem AccountsLoad trong features/muse-studio/services/studioLogic.ts).',
   )
 })
+
+test('mỗi phần tải chậm (Suspense) và thanh đầu trong App.tsx phải nằm trong PageBoundary', () => {
+  // Đã xảy ra 2026-12-07: một module của Chiến dịch AI tải hỏng -> trắng cả app, mất luôn thanh bên.
+  const app = stripComments(readFileSync(join(SRC, 'App.tsx'), 'utf8'))
+  for (const m of app.matchAll(/<(Suspense|Topbar)\b/g)) {
+    const before = app.slice(0, m.index)
+    const depth = (before.match(/<PageBoundary\b/g) ?? []).length - (before.match(/<\/PageBoundary>/g) ?? []).length
+    assert.ok(depth > 0, `App.tsx: <${m[1]}> ở vị trí ${m.index} chưa bọc <PageBoundary name="…"> (shared/PageBoundary.tsx): lỗi ở đó sẽ làm trắng cả app.`)
+  }
+  assert.ok((app.match(/<Suspense\b/g) ?? []).length > 0)
+})

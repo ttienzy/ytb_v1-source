@@ -11,7 +11,7 @@ export function StepList({ block }: { block: BlockView }) {
   return (
     <section className="cp-card">
       <header className="cp-card-head">
-        <h3>Các bước trong khối “{block.title}”</h3>
+        <h3>{block.title}</h3>
       </header>
       <table className="cp-table">
         <thead>
@@ -41,7 +41,7 @@ export function StepList({ block }: { block: BlockView }) {
           })}
         </tbody>
       </table>
-      <p className="cp-note">✋ có cổng duyệt · 💳 tốn credit Flow. Trạng thái tính từ đầu vào hiện tại; “Cũ” không xóa kết quả, chỉ gợi ý tạo lại.</p>
+      <p className="cp-note">✋ có cổng duyệt · 💳 tốn credit Flow. Trạng thái tính từ đầu vào hiện tại; “Đầu vào đã đổi” không xóa kết quả, chỉ gợi ý làm lại.</p>
     </section>
   )
 }

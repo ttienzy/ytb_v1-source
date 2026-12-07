@@ -6,6 +6,7 @@ import type { PublisherDailySummary } from './features/monitor/types'
 import { DashboardPage } from './features/dashboard/DashboardPage'
 import { Topbar } from './features/topbar/Topbar'
 import { KeepAlive } from './shared/KeepAlive'
+import { PageBoundary } from './shared/PageBoundary'
 
 const BgmPage = lazy(() => import('./features/bgm/BgmPage').then(module => ({ default: module.BgmPage })))
 const DiscoverPage = lazy(() => import('./features/discover/DiscoverPage').then(module => ({ default: module.DiscoverPage })))
@@ -118,6 +119,7 @@ export function App() {
         summary={monitorSummary}
       />
       <main className="main-content">
+        <PageBoundary name="Thanh đầu" fallback={<header className="topbar"><strong>{activePage}</strong></header>}>
         <Topbar
           activePage={activePage}
           onNavigate={setActivePage}
@@ -125,8 +127,10 @@ export function App() {
           onOpenChannelHealth={() => setShowHealthModal(true)}
           onOpenHelp={() => setShowHelpDrawer(true)}
         />
+        </PageBoundary>
 
-        {activePage !== 'Canvas AI' && (
+        {activePage !== 'Canvas AI' && activePage !== 'Chiến dịch AI' && (
+        <PageBoundary key={activePage} name={activePage}>
         <Suspense fallback={<div className="content-wrap"><PageLoading /></div>}>
         <div className="content-wrap">
           {activePage === 'Khám Phá Kênh' ? (
@@ -148,8 +152,6 @@ export function App() {
             <VeoStudioPage setActivePage={setActivePage} />
           ) : activePage === 'Muse Studio' ? (
             <MuseStudioPage setActivePage={setActivePage} />
-          ) : activePage === 'Chiến dịch AI' ? (
-            <CampaignPage />
           ) : activePage === 'Lên lịch Pippit' ? (
             <PublisherPage />
           ) : activePage === 'Lên lịch Youtube' ? (
@@ -180,17 +182,29 @@ export function App() {
           )}
         </div>
         </Suspense>
+        </PageBoundary>
         )}
         {/* Canvas AI giữ sống khi sang trang khác: sơ đồ, ảnh, kịch bản và job đang chờ nằm trong bộ nhớ của trang. */}
         <KeepAlive active={activePage === 'Canvas AI'} className="content-wrap">
+          <PageBoundary name="Canvas AI">
           <Suspense fallback={<PageLoading />}>
             <WorkflowPage active={activePage === 'Canvas AI'} setActivePage={setActivePage} />
           </Suspense>
+          </PageBoundary>
+        </KeepAlive>
+        {/* Chiến dịch AI giữ sống để không mất chữ đang sửa dở (kịch bản, brief, cảnh…). */}
+        <KeepAlive active={activePage === 'Chiến dịch AI'} className="content-wrap">
+          <PageBoundary name="Chiến dịch AI">
+          <Suspense fallback={<PageLoading />}>
+            <CampaignPage active={activePage === 'Chiến dịch AI'} />
+          </Suspense>
+          </PageBoundary>
         </KeepAlive>
       </main>
 
       {/* Channel Health & Daily Status Modal */}
       {showHealthModal && (
+        <PageBoundary name="Tình trạng kênh" variant="toast">
         <Suspense fallback={null}>
           <ChannelHealthModal
             isOpen
@@ -201,10 +215,12 @@ export function App() {
             onNavigate={page => setActivePage(page)}
           />
         </Suspense>
+        </PageBoundary>
       )}
 
       {/* In-App Help & Docs Drawer */}
       {showHelpDrawer && (
+        <PageBoundary name="Hướng dẫn" variant="toast">
         <Suspense fallback={null}>
           <HelpDrawer
             onClose={() => {
@@ -216,6 +232,7 @@ export function App() {
             onNavigate={page => setActivePage(page)}
           />
         </Suspense>
+        </PageBoundary>
       )}
     </div>
   )

@@ -25,7 +25,7 @@ export function SuggestButton({ campaignId, step, state, onResult, onError }: Pr
 
   return (
     <button type="button" className="btn-g cp-small" onClick={() => void click()} disabled={loading || noPhotos}
-            title={noPhotos ? 'Cần tải ảnh áo ở khối 1 trước' : 'Gemini xem ảnh áo rồi điền vào các ô còn trống'}>
+            title={noPhotos ? 'Cần tải ảnh sản phẩm ở chặng 1 trước' : 'Gemini xem ảnh áo rồi điền vào các ô còn trống'}>
       {loading ? <Loader2 size={13} className="spinning" /> : <Sparkles size={13} />} Gợi ý bằng Gemini
     </button>
   )

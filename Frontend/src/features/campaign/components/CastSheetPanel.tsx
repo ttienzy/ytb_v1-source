@@ -3,7 +3,7 @@ import { AlertTriangle, Check, Copy, Loader2, RefreshCw, Sparkles, Square, Thumb
 import {
   artifactUrl, cancelRun, decideGate, planRun, previewStepPrompt, reroll, selectArtifact, setParams,
 } from '../services/campaignApi.ts'
-import { PRESENTATION_LABEL, describeElement, describeGate, errorMessage, planSummary, progressText, reasonText } from '../services/campaignView.ts'
+import { PRESENTATION_LABEL, blockersText, describeElement, describeGate, errorMessage, planSummary, progressText, reasonText } from '../services/campaignView.ts'
 import type { ArtifactView, CampaignState, Plan, PromptPreview } from '../types.ts'
 import { Badge, Fold } from './Common.tsx'
 import { PromptEditor } from './PromptEditor.tsx'
@@ -29,7 +29,8 @@ export function CastSheetPanel({ campaignId, state, artifacts, busy, onChanged, 
   const profile = steps.find(s => s.key === 'cast_profile')?.params ?? {}
   const element = step?.elements[0]
   const params = step?.params ?? {}
-  const running = !!state.active_exec || !!element?.active_run
+  const runningHere = !!element?.active_run
+  const running = !!state.active_exec || runningHere      // cả chiến dịch đang bận: chỉ để khóa nút
 
   const [preview, setPreview] = useState<PromptPreview | null>(null)
   const [previewError, setPreviewError] = useState('')
@@ -49,7 +50,7 @@ export function CastSheetPanel({ campaignId, state, artifacts, busy, onChanged, 
     let alive = true
     if (element?.blockers.length) {
       setPreview(null)
-      setPreviewError('Chưa đủ đầu vào: ' + element.blockers.map(b => `${b.dep}: ${b.reason}`).join('; '))
+      setPreviewError('Còn thiếu: ' + blockersText(element.blockers))
       setPlan(null)
       return
     }
@@ -102,23 +103,23 @@ export function CastSheetPanel({ campaignId, state, artifacts, busy, onChanged, 
     <section className="cp-card" data-testid="cast-sheet-panel">
       <header className="cp-card-head">
         <div className="cp-head-title">
-          <h3>Cast sheet (nhân vật + trang phục)<HelpHint hint="campaign.cast" /></h3>
+          <h3>Ảnh mẫu nhân vật<HelpHint hint="campaign.cast" /></h3>
           <span className="cp-head-sub">Mặt 3 góc hàng trên, trang phục 3 góc hàng dưới, nền trơn · ảnh tham chiếu nhân dạng của mọi khung chốt và clip.</span>
         </div>
         <div className="cp-head-actions">
           <Badge badge={describeElement(element)} />
           {gateBadge && <Badge badge={gateBadge} />}
-          {running ? (
+          {runningHere ? (
             <>
               <span className="cp-running"><Loader2 size={15} className="spinning" /> {progressText(element?.progress) || 'Đang tạo ảnh…'}</span>
               <button type="button" className="btn-g cp-small" onClick={() => void guard(() => cancelRun(campaignId))}><Square size={13} /> Hủy</button>
             </>
           ) : needsRun || !hasResult ? (
-            <button type="button" className="btn-p cp-small" disabled={busy || blocked} onClick={() => void onRun('cast_sheet')} title={planSummary(plan) || undefined}>
-              <Sparkles size={14} /> {stale ? 'Tạo lại (đầu vào đã đổi)' : 'Tạo cast sheet'}
+            <button type="button" className="btn-p cp-small" disabled={busy || blocked || running} onClick={() => void onRun('cast_sheet')} title={running ? 'Đang có việc khác chạy, chờ xong đã' : planSummary(plan) || undefined}>
+              <Sparkles size={14} /> {stale ? 'Tạo lại (đầu vào đã đổi)' : 'Tạo ảnh mẫu'}
             </button>
           ) : (
-            <button type="button" className="btn-g cp-small" disabled={busy} onClick={generateNew} title={planSummary(plan) || undefined}>
+            <button type="button" className="btn-g cp-small" disabled={busy || running} onClick={generateNew} title={running ? 'Đang có việc khác chạy, chờ xong đã' : planSummary(plan) || undefined}>
               <RefreshCw size={14} /> Tạo ảnh khác
             </button>
           )}
@@ -127,7 +128,7 @@ export function CastSheetPanel({ campaignId, state, artifacts, busy, onChanged, 
 
       <div className="cp-toolbar" data-testid="cast-profile">
         <label className="cp-label">Tạo ảnh bằng</label>
-        <div className="cp-seg" role="group" aria-label="Engine tạo cast sheet" data-testid="cast-provider-toggle">
+        <div className="cp-seg" role="group" aria-label="Tạo ảnh mẫu bằng" data-testid="cast-provider-toggle">
           <button type="button" className={imageProvider === 'chatgpt' ? 'is-active' : ''} disabled={running} onClick={() => setProvider('chatgpt')}>ChatGPT</button>
           <button type="button" className={imageProvider === 'muse' ? 'is-active' : ''} disabled={running} onClick={() => setProvider('muse')}>Muse</button>
         </div>
@@ -154,9 +155,9 @@ export function CastSheetPanel({ campaignId, state, artifacts, busy, onChanged, 
           Cân nhắc tạo nhân vật AI từ ảnh này bằng node “Tạo Ảnh Nhân Vật Mới” ở Canvas AI → Motion Control rồi dùng ảnh đó làm nhân vật.</p>
       )}
 
-      {blocked && <p className="cp-empty">Cần ảnh sản phẩm (khối 1) và ảnh nhân vật (bên trái) trước.</p>}
+      {blocked && <p className="cp-empty">Cần ảnh sản phẩm (chặng 1) và ảnh nhân vật trước.</p>}
       {lastError && <p className="cp-error-inline">Lần chạy gần nhất lỗi: {lastError}</p>}
-      {stale && <p className="cp-note">Đổi: {element!.reasons.map(reasonText).join(', ')}. Các khối sau vẫn dùng bản đã duyệt cho tới khi bạn duyệt bản mới.</p>}
+      {stale && <p className="cp-note">Đổi: {element!.reasons.map(reasonText).join(', ')}. Các bước sau vẫn dùng bản đã duyệt cho tới khi bạn duyệt bản mới.</p>}
       {preview && preview.warnings.filter(w => w.code !== 'real_face').length > 0 && (
         <div className="cp-riskline">{preview.warnings.filter(w => w.code !== 'real_face').map(w => <span key={w.code} className="cp-warn-chip"><AlertTriangle size={12} /> {w.message}</span>)}</div>
       )}
@@ -165,7 +166,7 @@ export function CastSheetPanel({ campaignId, state, artifacts, busy, onChanged, 
         <div className="cp-viewer">
           <div className="cp-viewer-stage">
             <button type="button" className="cp-viewer-img" onClick={() => onPreview(artifactUrl(shown.id))} title="Xem lớn">
-              <img src={artifactUrl(shown.id)} alt="Cast sheet đang xem" />
+              <img src={artifactUrl(shown.id)} alt="Ảnh mẫu đang xem" />
             </button>
             <div className="cp-viewer-bar">
               <span className="cp-viewer-label">
@@ -175,10 +176,12 @@ export function CastSheetPanel({ campaignId, state, artifacts, busy, onChanged, 
               {!shownSelected && (
                 <button type="button" className="btn-g cp-small" disabled={busy || running} onClick={() => void guard(() => selectArtifact(campaignId, 'cast_sheet', shown.id))}>Chọn ảnh này</button>
               )}
-              <button type="button" className="btn-p cp-small" disabled={busy || running || shownApproved}
-                      onClick={() => void guard(() => decideGate(campaignId, 'cast_sheet', 'approve', { artifactId: shown.id }))}>
-                <Check size={13} /> {shownApproved ? 'Đã duyệt' : 'Duyệt ảnh này'}
-              </button>
+              {!shownApproved && (
+                <button type="button" className="btn-p cp-small" disabled={busy || running}
+                        onClick={() => void guard(() => decideGate(campaignId, 'cast_sheet', 'approve', { artifactId: shown.id }))}>
+                  <Check size={13} /> Duyệt ảnh này
+                </button>
+              )}
               {shownSelected && (
                 <button type="button" className="btn-g cp-small" disabled={busy || running} onClick={() => setRejecting(r => !r)}>
                   <ThumbsDown size={13} /> Từ chối
@@ -201,7 +204,7 @@ export function CastSheetPanel({ campaignId, state, artifacts, busy, onChanged, 
                 <li key={a.id}>
                   <button type="button" className={`cp-strip-item ${a.id === shown.id ? 'is-viewing' : ''} ${a.id === selectedId ? 'is-chosen' : ''}`}
                           onClick={() => setViewId(a.id)} title={a.id === selectedId ? 'Ảnh đang chọn' : 'Xem ứng viên này'}>
-                    <img src={artifactUrl(a.id)} alt="Ứng viên cast sheet" loading="lazy" />
+                    <img src={artifactUrl(a.id)} alt="Ảnh mẫu khác" loading="lazy" />
                     {a.id === selectedId && <span className="cp-strip-flag"><Check size={10} strokeWidth={3} /></span>}
                   </button>
                 </li>
@@ -210,7 +213,7 @@ export function CastSheetPanel({ campaignId, state, artifacts, busy, onChanged, 
           )}
         </div>
       ) : !blocked && (
-        <div className="cp-placeholder cp-placeholder-wide">{running ? <Loader2 size={20} className="spinning" /> : 'Chưa có cast sheet. Bấm “Tạo cast sheet” (1 lượt ảnh ChatGPT, 0 credit Flow).'}</div>
+        <div className="cp-placeholder cp-placeholder-wide">{runningHere ? <Loader2 size={20} className="spinning" /> : 'Chưa có ảnh mẫu. Bấm “Tạo ảnh mẫu” (1 lượt ảnh ChatGPT, 0 credit Flow).'}</div>
       )}
 
       <Fold title="Nâng cao: mẫu prompt và ảnh tham chiếu" className="cp-fold-quiet" testId="cast-advanced"

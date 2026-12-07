@@ -3,6 +3,7 @@ import { Copy, Lock, RotateCcw, Save, Trash2 } from 'lucide-react'
 import { createPrompt, deletePrompt, listPrompts, setParams, updatePrompt } from '../services/campaignApi.ts'
 import { errorMessage } from '../services/campaignView.ts'
 import type { PromptTemplate } from '../types.ts'
+import { useConfirm } from '../../../shared/ConfirmDialog'
 
 interface Props {
   campaignId: string
@@ -22,6 +23,7 @@ export function PromptEditor({ campaignId, stepKey, kind, defaultTemplateId, pro
   const [nameDraft, setNameDraft] = useState('')
   const [changes, setChanges] = useState(prompt?.changes ?? '')
   const [busy, setBusy] = useState(false)
+  const [confirm, confirmDialog] = useConfirm()
   const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   const currentId = prompt?.template_id || defaultTemplateId
@@ -78,7 +80,7 @@ export function PromptEditor({ campaignId, stepKey, kind, defaultTemplateId, pro
 
   const remove = () => run(async () => {
     if (!current || current.read_only) return
-    if (!window.confirm(`Xóa mẫu “${current.name}”? (Ảnh đã tạo bằng mẫu này vẫn được giữ.)`)) return
+    if (!(await confirm({ title: `Xóa mẫu “${current.name}”?`, message: 'Ảnh đã tạo bằng mẫu này vẫn được giữ.', confirmLabel: 'Xóa mẫu', danger: true }))) return
     await deletePrompt(current.template_id)
     await reload()
     await select(defaultTemplateId)
@@ -89,6 +91,7 @@ export function PromptEditor({ campaignId, stepKey, kind, defaultTemplateId, pro
 
   return (
     <div className="cp-prompt">
+      {confirmDialog}
       <div className="cp-row">
         <label className="cp-label" htmlFor={`tpl-${stepKey}`}>Mẫu prompt</label>
         <select id={`tpl-${stepKey}`} value={currentId} onChange={e => void select(e.target.value)} disabled={busy}>

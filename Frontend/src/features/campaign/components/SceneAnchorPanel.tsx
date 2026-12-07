@@ -3,7 +3,7 @@ import { AlertTriangle, Check, Loader2, RefreshCw, Sparkles, Square, ThumbsDown 
 import {
   artifactUrl, cancelRun, decideGate, planRun, previewStepPrompt, reroll, selectArtifact, setParams,
 } from '../services/campaignApi.ts'
-import { describeElement, describeGate, elementLabel, errorMessage, planSummary, progressText, reasonText, sceneItems, sceneName } from '../services/campaignView.ts'
+import { blockersText, describeElement, describeGate, elementLabel, errorMessage, planSummary, progressText, reasonText, sceneItems, sceneName } from '../services/campaignView.ts'
 import type { ArtifactView, CampaignState, ElementState, Plan, ScenePreview } from '../types.ts'
 import { Badge, Fold, RunError } from './Common.tsx'
 import { PromptEditor } from './PromptEditor.tsx'
@@ -19,7 +19,7 @@ interface Props {
   onPreview: (src: string) => void
 }
 
-const REF_TITLE: Record<string, string> = { sheet: 'Cast sheet', photo: 'Ảnh áo thật', plate: 'Ảnh bối cảnh' }
+const REF_TITLE: Record<string, string> = { sheet: 'Ảnh mẫu nhân vật', photo: 'Ảnh áo thật', plate: 'Ảnh bối cảnh' }
 
 /** Khối 4: mỗi CẢNH một khung chốt (người mặc đúng áo đứng trong bối cảnh). Duyệt một lần mỗi cảnh; mọi clip của cảnh dùng ảnh này. */
 export function SceneAnchorPanel({ campaignId, state, artifacts, busy, onChanged, onRun, onError, onPreview }: Props) {
@@ -32,7 +32,8 @@ export function SceneAnchorPanel({ campaignId, state, artifacts, busy, onChanged
   const imageProvider = String(params.image_provider ?? 'chatgpt') === 'muse' ? 'muse' : 'chatgpt'
   const hasAnyPlate = (plateStep?.elements ?? []).some(e => !!e.selected_artifact_id)
   const elements: ElementState[] = (step?.elements ?? []).filter(e => e.element_key)
-  const running = !!state.active_exec || elements.some(e => e.active_run)
+  const runningHere = elements.some(e => e.active_run)
+  const running = !!state.active_exec || runningHere      // cả chiến dịch đang bận: chỉ để khóa nút
 
   const [plan, setPlan] = useState<Plan | null>(null)
   const [selected, setSelected] = useState('')
@@ -51,7 +52,7 @@ export function SceneAnchorPanel({ campaignId, state, artifacts, busy, onChanged
     planRun(campaignId, 'scene_anchor').then(p => { if (alive) setPlan(p) }).catch(() => { if (alive) setPlan(null) })
     if (!selected || blockers.length) {
       setPreview(null)
-      setPreviewError(blockers.length ? 'Chưa đủ đầu vào: ' + blockers.map(b => `${b.dep}: ${b.reason}`).join('; ') : '')
+      setPreviewError(blockers.length ? 'Còn thiếu: ' + blockersText(blockers) : '')
       return () => { alive = false }
     }
     previewStepPrompt<ScenePreview>(campaignId, 'scene_anchor', selected)
@@ -94,10 +95,10 @@ export function SceneAnchorPanel({ campaignId, state, artifacts, busy, onChanged
       <header className="cp-card-head">
         <div className="cp-head-title">
           <h3>Khung chốt từng cảnh</h3>
-          <span className="cp-head-sub">Cast sheet + ảnh áo thật + ảnh bối cảnh → một ảnh người-trong-cảnh. Duyệt một lần mỗi cảnh; bản duyệt là ảnh tham chiếu bối cảnh của mọi clip trong cảnh đó.</span>
+          <span className="cp-head-sub">Ảnh mẫu nhân vật + ảnh áo thật (và ảnh bối cảnh nếu có) → một ảnh người trong cảnh. Duyệt một lần mỗi cảnh; bản duyệt là ảnh tham chiếu bối cảnh của mọi clip trong cảnh đó.</span>
         </div>
         <div className="cp-head-actions">
-          {running ? (
+          {runningHere ? (
             <>
               <span className="cp-running"><Loader2 size={15} className="spinning" /> Đang tạo… (mỗi cảnh khoảng 1 phút)</span>
               <button type="button" className="btn-g cp-small" onClick={() => void guard(() => cancelRun(campaignId))}><Square size={13} /> Hủy</button>
@@ -105,15 +106,17 @@ export function SceneAnchorPanel({ campaignId, state, artifacts, busy, onChanged
           ) : (
             <>
               {needApproval.length > 1 && (
-                <button type="button" className="btn-g cp-small" disabled={busy}
+                <button type="button" className="btn-g cp-small" disabled={busy || running}
                         onClick={() => void guard(async () => { for (const e of needApproval) await decideGate(campaignId, 'scene_anchor', 'approve', { elementKey: e.element_key }) })}>
                   <Check size={13} /> Duyệt tất cả ({needApproval.length})
                 </button>
               )}
-              <button type="button" className="btn-p cp-small" disabled={busy || sheetNotApproved || needRun.length === 0}
-                      onClick={() => void onRun('scene_anchor')} title={planSummary(plan) || undefined}>
-                <Sparkles size={13} /> Tạo {needRun.length} khung chốt
-              </button>
+              {needRun.length > 0 && (
+                <button type="button" className="btn-p cp-small" disabled={busy || running || sheetNotApproved}
+                        onClick={() => void onRun('scene_anchor')} title={running ? 'Đang có việc khác chạy, chờ xong đã' : planSummary(plan) || undefined}>
+                  <Sparkles size={13} /> Tạo {needRun.length} khung chốt
+                </button>
+              )}
             </>
           )}
         </div>
@@ -132,11 +135,11 @@ export function SceneAnchorPanel({ campaignId, state, artifacts, busy, onChanged
           <option value="9:16">9:16 (dọc, TikTok/Reels)</option>
           <option value="16:9">16:9 (ngang)</option>
         </select>
-        {!hasAnyPlate && <span className="cp-badge cp-tone-info" data-testid="direct-look-badge">Direct Look (tạo thẳng, không cần ảnh nền riêng)</span>}
+        {!hasAnyPlate && <span className="cp-badge cp-tone-info" data-testid="direct-look-badge">Tạo thẳng, không cần ảnh nền riêng</span>}
         <span className="cp-note">{approvedCount}/{elements.length} cảnh đã duyệt · 0 credit Flow</span>
       </div>
-      {sheetNotApproved && <p className="cp-warn"><AlertTriangle size={13} /> Cast sheet ở khối 2 chưa được duyệt.</p>}
-      {elements.length === 0 && <p className="cp-warn"><AlertTriangle size={13} /> Chưa có cảnh nào (khối 2).</p>}
+      {sheetNotApproved && <p className="cp-warn"><AlertTriangle size={13} /> Ảnh mẫu nhân vật chưa được duyệt.</p>}
+      {elements.length === 0 && <p className="cp-warn"><AlertTriangle size={13} /> Chưa có cảnh quay nào.</p>}
 
       {elements.length > 0 && (
         <div className="cp-md">
@@ -178,7 +181,7 @@ export function SceneAnchorPanel({ campaignId, state, artifacts, busy, onChanged
               {el.active_run && <p className="cp-running-note"><Loader2 size={13} className="spinning" /> {progressText(el.progress) || 'Đang chạy…'}</p>}
               {el.last_run?.state === 'error' && <RunError prefix="Tạo khung chốt lỗi" text={el.last_run.error ?? ''} />}
               {el.state === 'stale' && el.reasons.length > 0 && <p className="cp-note">Đổi: {el.reasons.map(reasonText).join(', ')}. Bản cũ vẫn giữ cho tới khi tạo lại.</p>}
-              {el.blockers.length > 0 && !imageId && <p className="cp-note">Chưa đủ đầu vào: {el.blockers.map(b => `${b.dep}: ${b.reason}`).join('; ')}</p>}
+              {el.blockers.length > 0 && !imageId && <p className="cp-note">Còn thiếu: {blockersText(el.blockers)}</p>}
 
               <div className="cp-anchor">
                 {imageId
@@ -193,10 +196,12 @@ export function SceneAnchorPanel({ campaignId, state, artifacts, busy, onChanged
                   </button>
                 ) : (
                   <>
-                    <button type="button" className="btn-p cp-small" disabled={busy || running || el.gate === 'approved'}
-                            onClick={() => void guard(() => decideGate(campaignId, 'scene_anchor', 'approve', { elementKey: el.element_key }))}>
-                      <Check size={13} /> {el.gate === 'approved' ? 'Đã duyệt' : 'Duyệt'}
-                    </button>
+                    {el.gate !== 'approved' && (
+                      <button type="button" className="btn-p cp-small" disabled={busy || running}
+                              onClick={() => void guard(() => decideGate(campaignId, 'scene_anchor', 'approve', { elementKey: el.element_key }))}>
+                        <Check size={13} /> Duyệt
+                      </button>
+                    )}
                     <button type="button" className="btn-g cp-small" disabled={busy || running} onClick={() => setRejecting(rejecting === el.element_key ? '' : el.element_key)}>
                       <ThumbsDown size={13} /> Từ chối
                     </button>
@@ -220,11 +225,11 @@ export function SceneAnchorPanel({ campaignId, state, artifacts, busy, onChanged
               {rejecting === el.element_key && (
                 <div className="cp-reject-inline">
                   <input className="cp-input" value={note} onChange={e => setNote(e.target.value)} aria-label="Lý do từ chối"
-                         placeholder="Lý do (vd: mặt khác cast sheet, sai bối cảnh). Ghi chú sẽ gắn vào prompt lần tạo lại." />
+                         placeholder="Lý do (vd: mặt khác ảnh mẫu, sai bối cảnh). Ghi chú sẽ gắn vào prompt lần tạo lại." />
                   <button type="button" className="btn-p cp-small" onClick={() => reject(el.element_key)}>Xác nhận từ chối</button>
                 </div>
               )}
-              {el.gate === 'need_approval' && <p className="cp-note">Soi: mặt giống cast sheet, áo đúng logo, đứng đúng trong bối cảnh và cùng ánh sáng. Duyệt rồi mọi clip của cảnh này mới chạy được.</p>}
+              {el.gate === 'need_approval' && <p className="cp-note">Soi: mặt giống ảnh mẫu, áo đúng logo, đứng đúng trong bối cảnh và cùng ánh sáng. Duyệt rồi mọi clip của cảnh này mới chạy được.</p>}
 
               <Fold title="Prompt và ảnh tham chiếu sẽ gửi" className="cp-fold-quiet" testId="anchor-prompt"
                     meta={preview ? `${preview.ref_order.length} ảnh · tỉ lệ ${preview.aspect}${preview.warnings.length ? ` · ${preview.warnings.length} cảnh báo` : ''}` : previewError}>

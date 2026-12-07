@@ -14,7 +14,7 @@ export const HINTS = {
   'audio.style': { pageId: 'Recap & Audio', anchor: 'am-thanh-hieu-ung', label: 'Âm thanh & hiệu ứng' },
   'recap.raw': { pageId: 'Recap & Audio', anchor: 'raw-transcript', label: 'Raw transcript' },
   'campaign.credit': { pageId: 'Chiến dịch AI', anchor: 'khoi-5-clip', label: 'Credit Flow và trần credit' },
-  'campaign.cast': { pageId: 'Chiến dịch AI', anchor: 'khoi-2-nhan-vat-canh', label: 'Cast sheet và các cảnh' },
+  'campaign.cast': { pageId: 'Chiến dịch AI', anchor: 'khoi-2-nhan-vat-canh', label: 'Ảnh mẫu nhân vật và cảnh quay' },
   'campaign.clip': { pageId: 'Chiến dịch AI', anchor: 'khoi-5-clip', label: 'Tạo clip' },
   'canvas.longMotion': { pageId: 'Canvas AI', anchor: 'motion-video-dai', label: 'Motion video dài' },
   'canvas.muse': { pageId: 'Canvas AI', anchor: 'muse-canvas', label: 'Muse Canvas' },

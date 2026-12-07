@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { AlertTriangle, Loader2, Sparkles, Square } from 'lucide-react'
 import { cancelRun, editArtifact, fetchArtifactJson, planRun, previewStepPrompt } from '../services/campaignApi.ts'
-import { describeElement, errorMessage, planSummary, reasonText } from '../services/campaignView.ts'
+import { blockersText, describeElement, errorMessage, planSummary, reasonText } from '../services/campaignView.ts'
 import type { ArtifactView, CampaignState, Plan, PlanWarning, PromptPreview } from '../types.ts'
+import { useUnsaved } from '../hooks/useUnsaved.ts'
 import { Badge, Fold, SaveBar } from './Common.tsx'
 import { PromptEditor } from './PromptEditor.tsx'
 
@@ -52,7 +53,8 @@ export function PlanStepShell<T extends { warnings?: PlanWarning[] }>(props: Pro
   const params = step?.params ?? {}
   const selectedId = element?.selected_artifact_id ?? null
   const selectedArt = artifacts.find(a => a.id === selectedId)
-  const running = !!state.active_exec || !!element?.active_run
+  const runningHere = !!element?.active_run
+  const running = !!state.active_exec || runningHere      // cả chiến dịch đang bận: chỉ để khóa nút
 
   const [saved, setSaved] = useState<T | null>(null)
   const [incompatible, setIncompatible] = useState(false)
@@ -82,7 +84,7 @@ export function PlanStepShell<T extends { warnings?: PlanWarning[] }>(props: Pro
     let alive = true
     if (element?.blockers.length) {            // thiếu đầu vào: báo lý do, không gọi mạng
       setPreview(null)
-      setPreviewError('Chưa đủ đầu vào: ' + element.blockers.map(b => `${b.dep}: ${b.reason}`).join('; '))
+      setPreviewError('Còn thiếu: ' + blockersText(element.blockers))
       setPlan(null)
       return
     }
@@ -94,6 +96,7 @@ export function PlanStepShell<T extends { warnings?: PlanWarning[] }>(props: Pro
   }, [campaignId, stepKey, refreshKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const dirty = useMemo(() => !!saved && !!draft && withoutWarnings(saved) !== withoutWarnings(draft), [saved, draft])
+  useUnsaved(stepKey, title, dirty)
   const blocked = !!element?.blockers.length && !selectedId
   const stale = element?.state === 'stale'
   const needsRun = !selectedId || stale || incompatible
@@ -124,7 +127,7 @@ export function PlanStepShell<T extends { warnings?: PlanWarning[] }>(props: Pro
         <div className="cp-head-actions">
         <Badge badge={describeElement(element)} />
         {selectedId && <Badge badge={{ label: selectedArt?.meta?.manual ? 'Đã sửa tay' : 'Bản Gemini', tone: 'info' }} />}
-        {running ? (
+        {runningHere ? (
           <>
             <span className="cp-running"><Loader2 size={15} className="spinning" /> Gemini đang viết…</span>
             <button type="button" className="btn-g cp-small" onClick={() => void cancelRun(campaignId).then(onChanged).catch(e => onError(errorMessage(e)))}>
@@ -132,8 +135,8 @@ export function PlanStepShell<T extends { warnings?: PlanWarning[] }>(props: Pro
             </button>
           </>
         ) : (
-          <button type="button" className={`${needsRun ? 'btn-p' : 'btn-g'} cp-small`} disabled={busy || blocked} onClick={() => void onRun(stepKey)}
-                  title={planSummary(plan) || undefined}>
+          <button type="button" className={`${needsRun ? 'btn-p' : 'btn-g'} cp-small`} disabled={busy || blocked || running} onClick={() => void onRun(stepKey)}
+                  title={running ? 'Đang có việc khác chạy, chờ xong đã' : planSummary(plan) || undefined}>
             <Sparkles size={14} /> {needsRun ? runLabel : 'Viết lại'}
           </button>
         )}

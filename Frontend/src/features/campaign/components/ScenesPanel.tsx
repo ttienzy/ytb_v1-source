@@ -3,6 +3,7 @@ import { AlertTriangle, Loader2, Plus, RefreshCw, Sparkles, Trash2 } from 'lucid
 import { artifactUrl, reroll, setParams } from '../services/campaignApi.ts'
 import { describeElement, errorMessage, progressText, reasonText, sceneItems } from '../services/campaignView.ts'
 import type { CampaignState, ElementState, FormatSummary, SceneItem, SuggestResult } from '../types.ts'
+import { useUnsaved } from '../hooks/useUnsaved.ts'
 import { AutoText, Badge, Fold, RunError, SaveBar } from './Common.tsx'
 import { SuggestButton } from './SuggestButton.tsx'
 
@@ -60,6 +61,7 @@ export function ScenesPanel({ campaignId, state, formats, busy, onChanged, onRun
 
   const running = !!state.active_exec || (plateStep?.elements ?? []).some(e => e.active_run)
   const dirty = !same(scenes, savedScenes) || STYLE_KEYS.some(k => (style[k] ?? '') !== (savedStyle[k] ?? ''))
+  useUnsaved('scenes', 'Cảnh quay', dirty)
   const plateOf = (key: string): ElementState | undefined => plateStep?.elements.find(e => e.element_key === key)
 
   const save = async () => {
@@ -89,19 +91,19 @@ export function ScenesPanel({ campaignId, state, formats, busy, onChanged, onRun
   }
 
   const needPlates = savedScenes.filter(s => { const el = plateOf(s.key); return el && (el.state === 'missing' || el.state === 'stale') })
-  const sceneHint = fmt ? `Format “${fmt.name_vi}” cần ${fmt.scenes} cảnh` : 'Chọn format ở khối 3 để biết cần mấy cảnh'
+  const sceneHint = fmt ? `Kiểu video “${fmt.name_vi}” cần ${fmt.scenes} cảnh` : 'Chọn kiểu video ở chặng 1 để biết cần mấy cảnh'
 
   return (
     <section className="cp-card" data-testid="scenes-panel">
       <header className="cp-card-head">
         <div className="cp-head-title">
           <h3>Các cảnh (nơi quay) và phong cách</h3>
-          <span className="cp-head-sub">{sceneHint} · mỗi cảnh một nơi, một ánh sáng. Ảnh bối cảnh không có người là tùy chọn (mặc định Chặng 2 chạy Direct Look tạo thẳng, không bắt buộc vẽ nền trống trước).</span>
+          <span className="cp-head-sub">{sceneHint} · mỗi cảnh một nơi, một ánh sáng. Ảnh bối cảnh không có người là tùy chọn.</span>
         </div>
         <div className="cp-head-actions">
           <SuggestButton campaignId={campaignId} step="scene_set" state={state} onResult={onSuggest} onError={onError} />
           {!running && needPlates.length > 0 && !dirty && (
-            <button type="button" className="btn-p cp-small" disabled={busy} onClick={() => void onRun('scene_plate')}>
+            <button type="button" className="btn-g cp-small" disabled={busy} onClick={() => void onRun('scene_plate')} title="Tùy chọn: không có ảnh bối cảnh vẫn tạo được khung chốt">
               <Sparkles size={13} /> Tạo {needPlates.length} ảnh bối cảnh
             </button>
           )}
@@ -183,8 +185,8 @@ export function ScenesPanel({ campaignId, state, formats, busy, onChanged, onRun
       {suggestNote && <p className="cp-note">{suggestNote}</p>}
       {dirty
         ? <SaveBar saving={saving} disabled={running} onSave={() => void save()} onUndo={() => { const [sc, st] = JSON.parse(savedKey); setScenes(sc); setStyle(st) }}
-                   note="Đổi cảnh chỉ làm cũ ảnh bối cảnh, khung chốt và clip của cảnh đó." />
-        : savedScenes.length > 0 && <p className="cp-note">Sửa một cảnh chỉ làm cũ ảnh bối cảnh, khung chốt và clip của cảnh đó; cảnh khác không đổi.</p>}
+                   note="Đổi cảnh chỉ ảnh hưởng ảnh bối cảnh, khung chốt và clip của cảnh đó." />
+        : savedScenes.length > 0 && <p className="cp-note">Sửa một cảnh chỉ ảnh hưởng ảnh bối cảnh, khung chốt và clip của cảnh đó; cảnh khác không đổi.</p>}
     </section>
   )
 }

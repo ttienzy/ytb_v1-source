@@ -102,7 +102,9 @@ Nhóm chính: `GET/POST ""`, `GET/PATCH/DELETE /{id}`; `PUT /{id}/steps/{key}/pa
 |---|---|
 | `CampaignPage.tsx`, `hooks/useCampaign.ts` | Trang và hook polling trạng thái |
 | `services/campaignApi.ts`, `services/campaignView.ts` | Gọi API; hàm thuần dựng view (có test `__tests__/campaignView.test.ts`) |
-| `components/BlockMap.tsx`, `StepList.tsx` | Sơ đồ 8 khối, huy hiệu trạng thái, credit |
+| `services/campaignGuide.ts` | Hàm thuần suy ra việc còn lại, việc tiếp theo, trạng thái từng mục/chặng từ trạng thái engine |
+| `components/StageTabs.tsx`, `NextBar.tsx`, `Section.tsx` | Ba chặng, thanh “Tiếp theo”, mục gập được (nội dung vẫn sống khi gập nên không mất chữ đang sửa) |
+| `components/StepList.tsx` | Bảng bước trong “Chi tiết kỹ thuật” |
 | `components/*Panel.tsx` | Một panel cho mỗi khối (Fact sheet, Look, Anchor, Storyboard, Clip, Assemble…) |
 | `components/PromptEditor.tsx`, `RunsPanel.tsx` | Xem/sửa prompt, sổ chạy và xử lý `unknown` |
 
@@ -113,7 +115,7 @@ Test frontend: `npm run test:campaign`. Test backend: `python -m pytest tests/ca
 1. **Khai báo** `StepDef` trong `graph.py`, đặt đúng vị trí tô-pô; chọn `lane`, `gate`, `paid`, `param_keys`, `item_fields`, `isolated`. Nếu đổi logic bước đã có, **tăng `logic`** để vô hiệu cache cũ.
 2. **Executor** `executors/<tên>.py` (`run_<tên>(ctx) -> ExecResult`), đăng ký trong `register_all()`. Nếu có prompt: thêm file vào `prompt_defaults/`, mục vào `SYSTEM_TEMPLATES`, và hàm `build_request` vào `PREVIEWERS` để xem trước dùng đúng code với lúc chạy.
 3. **Test** trong `Backend/tests/campaign/` với executor giả (xem `conftest.py`): cover fingerprint đổi khi nào, gate, stale.
-4. **UI**: panel trong `components/` + dòng trong `BlockMap/StepList`. Quy ước dự án: mỗi giai đoạn mới **phải có giao diện bấm thử được và e2e Playwright** (hiện repo chưa có bộ e2e Playwright được commit cho phần này; trong tài liệu cũ nó chạy trên backend cô lập).
+4. **UI**: panel trong `components/`, gắn vào một mục của `SECTIONS` và thêm việc tương ứng trong `pendingTasks` (`campaignGuide.ts`). Quy ước dự án: mỗi giai đoạn mới **phải có giao diện bấm thử được và e2e Playwright** (`npm run e2e:campaign-ux`, `scripts/e2e/campaign-v2.e2e.mjs`; dữ liệu mẫu ở `scripts/e2e/campaignSeed.mjs`).
 5. Bước tốn credit: **không retry tự động**, khai báo `cost`, xử lý `SubmittedUnknown`, và đi qua [flow-integration.md](flow-integration.md).
 
 ## 9. Bẫy đã gặp

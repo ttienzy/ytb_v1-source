@@ -22,7 +22,7 @@ export function SafeZoneVideoPlayer({ src, ctaText, testId }: Props) {
           onClick={() => setSafeZone((v) => !v)}
         >
           {safeZone ? <Eye size={13} /> : <EyeOff size={13} />}
-          <span>{safeZone ? 'Đang bật khung Safe-Zone TikTok' : 'Bật khung Safe-Zone TikTok'}</span>
+          <span>{safeZone ? 'Ẩn vùng an toàn TikTok' : 'Hiện vùng an toàn TikTok'}</span>
         </button>
       </div>
       <div className="cp-sz-frame">

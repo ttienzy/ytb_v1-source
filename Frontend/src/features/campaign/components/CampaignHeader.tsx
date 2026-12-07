@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, MoreHorizontal, Pencil, Trash2, Wallet, X } from 'lucide-react'
-import { PLATFORM_LABEL, budgetView, shortDate } from '../services/campaignView.ts'
+import { budgetView } from '../services/campaignView.ts'
 import type { CampaignSummary } from '../types.ts'
 import { HelpHint } from '../../help/components/HelpHint'
 
 interface Props {
+  /** Nút tên chiến dịch (đổi / tạo chiến dịch). */
+  picker: ReactNode
   campaign: CampaignSummary
   spent: number
   onRename: (name: string) => Promise<boolean>
@@ -12,8 +14,8 @@ interface Props {
   onDelete: () => void
 }
 
-/** Đầu trang chiến dịch: tên sửa tại chỗ, thanh ngân sách credit (bấm để đặt trần), menu ⋯ cho lệnh hiếm dùng (xóa). */
-export function CampaignHeader({ campaign, spent, onRename, onSetCap, onDelete }: Props) {
+/** Đầu trang chiến dịch: tên (bấm để đổi chiến dịch, đổi tên ở menu ⋯), thanh ngân sách credit (bấm để đặt trần), menu ⋯ cho lệnh hiếm dùng (xóa). */
+export function CampaignHeader({ picker, campaign, spent, onRename, onSetCap, onDelete }: Props) {
   const [renaming, setRenaming] = useState(false)
   const [name, setName] = useState(campaign.name)
   const [editingCap, setEditingCap] = useState(false)
@@ -56,16 +58,7 @@ export function CampaignHeader({ campaign, spent, onRename, onSetCap, onDelete }
             <button type="submit" className="cp-icon-btn is-ok" aria-label="Lưu tên" title="Lưu (Enter)" disabled={!name.trim()}><Check size={16} /></button>
             <button type="button" className="cp-icon-btn" aria-label="Hủy đổi tên" title="Hủy (Esc)" onClick={() => setRenaming(false)}><X size={16} /></button>
           </form>
-        ) : (
-          <h2>
-            <span>{campaign.name}</span>
-            <button type="button" className="cp-icon-btn cp-title-pen" aria-label="Đổi tên chiến dịch" title="Đổi tên" onClick={() => setRenaming(true)}><Pencil size={14} /></button>
-          </h2>
-        )}
-        <p className="cp-title-meta">
-          <span className="cp-pill">{PLATFORM_LABEL[campaign.platform] ?? campaign.platform}</span>
-          {campaign.created_at && <span>Tạo ngày {shortDate(campaign.created_at)}</span>}
-        </p>
+        ) : picker}
       </div>
 
       <div className="cp-header-side">

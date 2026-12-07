@@ -30,7 +30,7 @@ import { ExportTimelineNode } from './nodes/ExportTimelineNode'
 import { RemovableEdge } from './edges/RemovableEdge'
 import { KeepAlive } from '../../shared/KeepAlive'
 import { WorkflowToolbar } from './components/WorkflowToolbar'
-import { useConfirm } from './components/ConfirmDialog'
+import { useConfirm } from '../../shared/ConfirmDialog'
 import { CANVAS_TAB_KEY, isChainingBusy, restoreTab, type CanvasTabId } from './services/canvasHeader'
 import { museRuns } from './services/museRunRegistry'
 import { initialNodes, initialEdges } from './initialElements'
@@ -307,6 +307,7 @@ function WorkflowCanvas({ active = true, setActivePage }: WorkflowPageProps) {
       title: `Xóa ${orphanCount} node chưa nối dây?`,
       message: 'Nội dung trong các node này sẽ mất và không hoàn tác được.',
       confirmLabel: 'Xóa',
+      danger: true,
     })
     if (ok) setNodes((nds) => nds.filter((n) => connectedNodeIds.has(n.id)))
   }, [confirm, connectedNodeIds, orphanCount])
@@ -1704,6 +1705,7 @@ function WorkflowCanvas({ active = true, setActivePage }: WorkflowPageProps) {
       title: 'Làm lại từ đầu?',
       message: 'Toàn bộ ảnh, phân tích, kịch bản và clip trên sơ đồ này sẽ bị xóa, không hoàn tác được. Video đã tạo vẫn còn trong Thư viện.',
       confirmLabel: 'Xóa và làm lại',
+      danger: true,
     })
     if (!ok) return
     setNodes(initialNodes.map((n) => (n.type === 'gptScript' ? { ...n, data: { ...n.data, model: getWorkflowConfig().defaultScriptModel } } : n)))

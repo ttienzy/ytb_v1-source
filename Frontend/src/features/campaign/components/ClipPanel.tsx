@@ -4,13 +4,15 @@ import {
   artifactUrl, cancelRun, decideGate, fetchArtifactJson, planRun, previewStepPrompt, reroll, resolveRun, selectArtifact, setParams, uploadMotionVideo,
 } from '../services/campaignApi.ts'
 import {
-  ROLE_LABEL, describeElement, describeGate, elementLabel, errorMessage, planBlocker, planSummary, progressText, reasonText, sceneItems, sceneName,
+  ROLE_LABEL, blockersText, describeElement, describeGate, elementLabel, errorMessage, friendlyReason, planBlocker, planSummary, progressText, reasonText, sceneItems, sceneName,
   type Badge as BadgeData,
 } from '../services/campaignView.ts'
 import type { ArtifactView, CampaignState, ClipPreview, ElementState, FormatSummary, Plan, ScriptDoc, Tier } from '../types.ts'
 import { Badge, Fold, RunError } from './Common.tsx'
 import { PromptEditor } from './PromptEditor.tsx'
 import { HelpHint } from '../../help/components/HelpHint'
+import type { Confirm } from '../../../shared/ConfirmDialog'
+import type { FlowState } from '../../topbar/topbarLogic'
 
 interface Props {
   campaignId: string
@@ -20,6 +22,8 @@ interface Props {
   busy: boolean
   tier: Tier
   onTier: (tier: Tier) => void
+  flow: FlowState
+  confirm: Confirm
   onChanged: () => Promise<void>
   onRun: (target: string, elements?: string[]) => Promise<void>
   onError: (message: string) => void
@@ -30,10 +34,10 @@ const TIER_INFO: Record<Tier, { title: string; res: string; hint: string }> = {
   draft: { title: '360p (rẻ)', res: '360p', hint: '1 credit/giây tới 10 giây, 2 credit/giây sau đó (dự kiến; 15 s = 20 đã đo). Rẻ, hợp để thử chuyển động.' },
   final: { title: '720p (nét)', res: '720p', hint: '3 credit/giây tới 10 giây (6 s = 18, 8 s = 24, 10 s = 30 đã đo), 6 credit/giây sau đó. Tạo thẳng được, không cần bản 360p trước.' },
 }
-const REF_TITLE: Record<string, string> = { sheet: 'Cast sheet', photo: 'Ảnh áo thật', anchor: 'Khung chốt cảnh' }
+const REF_TITLE: Record<string, string> = { sheet: 'Ảnh mẫu nhân vật', photo: 'Ảnh áo thật', anchor: 'Khung chốt cảnh' }
 
 /** Khối 5: mỗi shot một clip Ingredients từ cast sheet, ảnh áo thật và khung chốt của cảnh shot dùng, hoặc Motion Trend Clone (3-15s). TỐN CREDIT FLOW. */
-export function ClipPanel({ campaignId, state, artifacts, formats = [], busy, tier, onTier, onChanged, onRun, onError, onPreview }: Props) {
+export function ClipPanel({ campaignId, state, artifacts, formats = [], busy, tier, onTier, flow, confirm, onChanged, onRun, onError, onPreview }: Props) {
   const steps = useMemo(() => state.blocks.flatMap(b => b.steps), [state])
   const step = steps.find(s => s.key === 'clip')
   const formatId = String(steps.find(s => s.key === 'format')?.params.format_id ?? '')
@@ -43,7 +47,8 @@ export function ClipPanel({ campaignId, state, artifacts, formats = [], busy, ti
   const scenes = sceneItems(steps.find(s => s.key === 'scene_set')?.params)
   const params = step?.params ?? {}
   const elements: ElementState[] = (step?.elements ?? []).filter(e => e.element_key)
-  const running = !!state.active_exec || elements.some(e => e.active_run)
+  const runningHere = elements.some(e => e.active_run)
+  const running = !!state.active_exec || runningHere      // cả chiến dịch đang bận: chỉ để khóa nút
 
   const [doc, setDoc] = useState<ScriptDoc | null>(null)
   const [plan, setPlan] = useState<Plan | null>(null)
@@ -72,7 +77,7 @@ export function ClipPanel({ campaignId, state, artifacts, formats = [], busy, ti
     if (!selectedShot) return () => { alive = false }
     if (selected?.blockers.length && !selected.selected_artifact_id) {
       setPreview(null)
-      setPreviewError('Chưa đủ đầu vào: ' + selected.blockers.map(b => `${b.dep}: ${b.reason}`).join('; '))
+      setPreviewError('Còn thiếu: ' + blockersText(selected.blockers))
       return () => { alive = false }
     }
     previewStepPrompt<ClipPreview>(campaignId, 'clip', selectedShot, tier)
@@ -104,10 +109,14 @@ export function ClipPanel({ campaignId, state, artifacts, formats = [], busy, ti
     setRejecting('')
     setNote('')
   })
-  const confirmNotSent = (el: ElementState) => {
-    if (window.confirm('Bạn đã kiểm tra Flow và chắc chắn lệnh này CHƯA được gửi/không tạo ra video? Sau khi xác nhận có thể chạy lại và tốn credit lần nữa.')) {
-      void guard(() => resolveRun(el.last_run!.id))
-    }
+  const confirmNotSent = async (el: ElementState) => {
+    const ok = await confirm({
+      title: 'Lệnh này chắc chắn chưa gửi lên Flow?',
+      message: 'Chỉ xác nhận khi bạn đã mở Flow kiểm tra và không thấy video. Sau đó clip chạy lại được và có thể tốn credit lần nữa.',
+      confirmLabel: 'Đã kiểm tra, chưa gửi',
+      danger: true,
+    })
+    if (ok) void guard(() => resolveRun(el.last_run!.id))
   }
   const runnable = plan?.items.filter(i => i.step_key === 'clip' && i.action === 'run').length ?? 0
   const waitingCount = plan?.items.filter(i => i.step_key === 'clip' && i.action === 'waiting').length ?? 0
@@ -150,8 +159,8 @@ export function ClipPanel({ campaignId, state, artifacts, formats = [], busy, ti
     <section className="cp-card" data-testid="clip-panel">
       <header className="cp-card-head">
         <div className="cp-head-title">
-          <h3>Clip Ingredients của từng shot <span className="cp-tag cp-tag-warn">Tốn credit Flow</span><HelpHint hint="campaign.clip" /></h3>
-          <span className="cp-head-sub">Omni 1.2 nhận 3 ảnh theo vai: cast sheet, ảnh áo thật, khung chốt của cảnh shot dùng. Không bao giờ tự gửi lại lệnh tạo video.</span>
+          <h3>Clip từng shot <span className="cp-tag cp-tag-warn">Tốn credit Flow</span><HelpHint hint="campaign.clip" /></h3>
+          <span className="cp-head-sub">Mỗi shot một clip, tạo từ 3 ảnh: ảnh mẫu nhân vật, ảnh áo thật, khung chốt của cảnh. Không bao giờ tự gửi lại lệnh tạo video.</span>
         </div>
         <div className="cp-head-actions">
           <div className="cp-seg" role="group" aria-label="Độ phân giải">
@@ -161,10 +170,10 @@ export function ClipPanel({ campaignId, state, artifacts, formats = [], busy, ti
               </button>
             ))}
           </div>
-          {running ? (
+          {runningHere ? (
             <button type="button" className="btn-g cp-small" onClick={() => void guard(() => cancelRun(campaignId))}><Square size={13} /> Dừng shot chưa gửi</button>
-          ) : (
-            <button type="button" className="btn-p cp-small" data-testid="run-clips" disabled={busy || runnable === 0} onClick={() => void onRun('clip')}>
+          ) : runnable > 0 && (
+            <button type="button" className="btn-p cp-small" data-testid="run-clips" disabled={busy || running} onClick={() => void onRun('clip')}>
               <Clapperboard size={14} /> {`Tạo clip ${TIER_INFO[tier].res} cho ${runnable} shot`}
             </button>
           )}
@@ -175,7 +184,10 @@ export function ClipPanel({ campaignId, state, artifacts, formats = [], busy, ti
         <span className="cp-note">{TIER_INFO[tier].hint}</span>
         <span className="cp-note cp-push">{[planSummary(plan), `${approvedCount}/${elements.length} clip đã duyệt`, waitingCount ? `${waitingCount} shot chờ duyệt khung chốt` : ''].filter(Boolean).join(' · ')}</span>
       </div>
-      {running && <p className="cp-running-note"><Loader2 size={13} className="spinning" /> Đang tạo clip… khoảng 1–3 phút mỗi clip; lệnh đã gửi thì không hủy được.</p>}
+      {runningHere && <p className="cp-running-note"><Loader2 size={13} className="spinning" /> Đang tạo clip… khoảng 1–3 phút mỗi clip; lệnh đã gửi thì không hủy được.</p>}
+      {flow === 'off' && (
+        <p className="cp-warn" data-testid="flow-off"><AlertTriangle size={13} /> Google Flow chưa kết nối: mở tab Flow đã đăng nhập trong Chrome trước khi tạo clip.</p>
+      )}
       {plan && plan.unknown_cost_items > 0 && (
         <p className="cp-warn"><AlertTriangle size={13} /> {plan.unknown_cost_items} việc chưa đo được giá thật; số credit đang hiện là dự kiến theo công thức.</p>
       )}
@@ -186,13 +198,13 @@ export function ClipPanel({ campaignId, state, artifacts, formats = [], busy, ti
             <strong>{unknownEls.length} shot chưa rõ kết quả — KHÔNG gửi lại.</strong> Lệnh có thể đã tới Flow. Mở Flow kiểm tra trước, rồi mới xác nhận chưa gửi.
             <div className="cp-row">
               {unknownEls.map(u => (
-                <button key={u.element_key} type="button" className="cp-chip" onClick={() => setSelectedShot(u.element_key)}>{u.element_key}</button>
+                <button key={u.element_key} type="button" className="cp-chip" onClick={() => setSelectedShot(u.element_key)}>{elementLabel(u.element_key)}</button>
               ))}
             </div>
           </div>
         </div>
       )}
-      {elements.length === 0 && <p className="cp-warn"><AlertTriangle size={13} /> Chưa có kịch bản (khối 3).</p>}
+      {elements.length === 0 && <p className="cp-empty">Chưa có kịch bản. Viết kịch bản ở chặng 2 trước.</p>}
 
       {elements.length > 0 && (
         <div className="cp-md">
@@ -242,7 +254,7 @@ export function ClipPanel({ campaignId, state, artifacts, formats = [], busy, ti
                     <strong>Chưa rõ kết quả — KHÔNG gửi lại.</strong> {el.last_run?.error}
                     {el.last_run?.external_ref && <> Mã job Veo: <code>{el.last_run.external_ref}</code>.</>}
                     <div className="cp-row">
-                      <button type="button" className="btn-g cp-small" disabled={busy} onClick={() => confirmNotSent(el)}><Undo2 size={13} /> Xác nhận chưa gửi</button>
+                      <button type="button" className="btn-g cp-small" disabled={busy} onClick={() => void confirmNotSent(el)}><Undo2 size={13} /> Xác nhận chưa gửi</button>
                     </div>
                   </div>
                 </div>
@@ -259,9 +271,9 @@ export function ClipPanel({ campaignId, state, artifacts, formats = [], busy, ti
                     <span>Chế độ tạo clip</span>
                     <div className="cp-seg" role="group" aria-label="Chế độ tạo clip" data-testid={`clip-mode-${key}`}>
                       <button type="button" className={!isMotionMode ? 'is-active' : ''} disabled={busy || running}
-                              onClick={() => void guard(() => setParams(campaignId, 'clip', { clip_mode: 'r2v' }, key))}>Ingredients 3 ảnh</button>
+                              onClick={() => void guard(() => setParams(campaignId, 'clip', { clip_mode: 'r2v' }, key))}>Từ 3 ảnh</button>
                       <button type="button" className={isMotionMode ? 'is-active' : ''} disabled={busy || running}
-                              onClick={() => void guard(() => setParams(campaignId, 'clip', { clip_mode: 'motion' }, key))}>Motion Trend Clone</button>
+                              onClick={() => void guard(() => setParams(campaignId, 'clip', { clip_mode: 'motion' }, key))}>Theo video mẫu</button>
                     </div>
                   </div>
                   {isMotionMode && (
@@ -318,8 +330,8 @@ export function ClipPanel({ campaignId, state, artifacts, formats = [], busy, ti
                     </ol>
                   )}
                   {el.active_run && <p className="cp-running-note"><Loader2 size={13} className="spinning" /> {progressText(el.progress) || 'Đang chạy…'}</p>}
-                  {waitingAnchor && <p className="cp-warn"><AlertTriangle size={13} /> Khung chốt của cảnh này chưa được duyệt. Sang khối 4 duyệt rồi quay lại.</p>}
-                  {blocker && !waitingAnchor && !unknown && <p className="cp-note">{blocker.reason}</p>}
+                  {waitingAnchor && <p className="cp-warn"><AlertTriangle size={13} /> Khung chốt của cảnh này chưa được duyệt. Duyệt ở chặng 2 rồi quay lại.</p>}
+                  {blocker && !waitingAnchor && !unknown && <p className="cp-note">{friendlyReason(blocker.reason)}</p>}
                   {el.stale && el.reasons.length > 0 && !otherResOnly(el) && <p className="cp-note">Đổi: {el.reasons.map(reasonText).join(', ')}</p>}
                   {el.last_run?.state === 'error' && <RunError prefix="Tạo clip lỗi" text={el.last_run.error ?? ''} />}
 
@@ -331,10 +343,12 @@ export function ClipPanel({ campaignId, state, artifacts, formats = [], busy, ti
                       </button>
                     ) : (
                       <>
-                        <button type="button" className="btn-p cp-small" disabled={busy || running || el.gate === 'approved'}
-                                onClick={() => void guard(() => decideGate(campaignId, 'clip', 'approve', { elementKey: key }))}>
-                          <Check size={13} /> {el.gate === 'approved' ? 'Đã duyệt' : 'Duyệt clip này'}
-                        </button>
+                        {el.gate !== 'approved' && (
+                          <button type="button" className="btn-p cp-small" disabled={busy || running}
+                                  onClick={() => void guard(() => decideGate(campaignId, 'clip', 'approve', { elementKey: key }))}>
+                            <Check size={13} /> Duyệt clip này
+                          </button>
+                        )}
                         {otherResOnly(el) && (
                           <button type="button" className="btn-p cp-small" disabled={busy || running || !!blocker || unknown} onClick={() => void onRun('clip', [key])}>
                             <Clapperboard size={13} /> Tạo bản {TIER_INFO[tier].res} shot này
