@@ -73,7 +73,7 @@ export const overviewGuide: HelpGuide = {
         { page: 'Cài đặt', note: 'Kết nối Google Drive, kênh YouTube và tài khoản Pippit (Fanpage).' },
         { page: 'Lên lịch Youtube', note: 'Chọn video từ Drive, đặt tiêu đề/tag và khung giờ vàng hoặc khoảng cách đều.' },
         { page: 'Lên lịch Pippit', note: 'Chọn video, Fanpage, tần suất và xem trước bài đăng Facebook.' },
-        { page: 'Dashboard', note: 'Xem kênh nào “Chưa đăng hôm nay” hoặc “Cần nạp bài”.' },
+        { page: 'Dashboard', note: 'Xem khối “Cần xử lý”: bài lỗi, kênh chưa có bài hoặc sắp hết bài.' },
         { page: 'Lịch sử', note: 'Tra cứu lịch phát sóng và bài đã đăng.' },
       ],
     },

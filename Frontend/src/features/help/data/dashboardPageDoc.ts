@@ -2,89 +2,90 @@ import type { HelpDoc } from '../model.ts'
 
 export const dashboardPageDoc: HelpDoc = {
   pageId: 'Dashboard',
-  title: 'Dashboard (Trung tâm điều hành)',
+  title: 'Dashboard (Việc hôm nay)',
   summary:
-    'Cho bạn thấy ngay hôm nay kênh nào đã đăng, kênh nào sắp hết bài hẹn giờ, lịch phát sóng 7 ngày tới, sản lượng 7 ngày qua và các video thành phẩm gần nhất, kèm lối tắt vào các xưởng làm video.',
-  verifiedAt: '2026-11-12',
+    'Cho bạn thấy ngay hôm nay cần xử lý gì: bài đăng lỗi, kênh chưa có bài, kênh sắp hết bài. Bên dưới là lịch đăng 7 ngày tới, video gần đây, tình trạng từng kênh và số video đã tạo.',
+  verifiedAt: '2026-12-07',
   requires: [
     {
       label: 'Kênh để theo dõi: YouTube hoặc tài khoản Pippit đã kết nối',
       fixPage: 'Cài đặt',
-      fixHint: 'Chưa có kênh thì trang báo “Chưa có kênh nào được cấu hình giám sát”. Số liệu lấy từ các bài đã hẹn giờ/đã đăng ở YouTube và Pippit (giờ Việt Nam, GMT+7).',
+      fixHint: 'Chưa có kênh thì khối “Cần xử lý” báo “Chưa kết nối kênh nào”. Số liệu lấy từ các bài đã hẹn giờ/đã đăng ở YouTube và Pippit (giờ Việt Nam, GMT+7).',
     },
   ],
   start: [
     {
-      title: 'Xem kênh nào cần đăng hôm nay',
-      do: 'Nhìn khối “Cần xuất bản hôm nay” và “Ma Trận Phát Sóng Đa Kênh Hôm Nay”. Kênh “Chưa đăng hôm nay” là việc ưu tiên số một.',
+      title: 'Xem việc cần xử lý',
+      do: 'Nhìn khối “Cần xử lý” ở đầu trang. Việc gấp nhất nằm trên cùng: bài đăng lỗi, rồi kênh chưa có bài hôm nay, rồi kênh sắp hết bài.',
     },
     {
-      title: 'Kiểm tra lịch đệm',
-      do: 'Xem “Mức đệm lịch đăng trung bình” và “Lịch Phát Sóng 7 Ngày Tới”. Kênh gắn “Cần nạp bài” sắp hết bài hẹn giờ.',
-    },
-    {
-      title: 'Làm tiếp hoặc lên lịch',
-      do: 'Bấm một thẻ nhanh (Canvas AI, Veo Studio, Lên Lịch Đa Kênh) hoặc “Lên lịch ngay” ở dòng kênh cần nạp bài (nhảy tới trang lên lịch đúng nền tảng).',
+      title: 'Bấm nút ở cuối dòng',
+      do: '“Lên lịch” mở trang lên lịch đúng nền tảng của kênh; “Xem lịch đăng” mở trang Lịch sử để xem bài bị lỗi.',
       result: 'Chuyển thẳng sang trang tương ứng.',
+    },
+    {
+      title: 'Lấp ngày trống',
+      do: 'Trong “Lịch đăng 7 ngày tới”, bấm “Lên lịch” ở ngày trống rồi chọn YouTube hoặc Pippit.',
     },
   ],
   areas: [
     {
       id: 'tien-do-phat-song',
-      name: 'Tiến độ phát sóng hôm nay',
-      what: 'Các chỉ số đầu trang: số kênh cần xuất bản hôm nay, số kênh đã hoàn thành mục tiêu và mức đệm lịch trung bình. Bấm vào để xem danh sách kênh chi tiết.',
-    },
-    {
-      id: 'ma-tran-kenh',
-      name: 'Ma trận phát sóng đa kênh',
-      what: 'Mỗi kênh một dòng với trạng thái: “Chưa đăng hôm nay” (hôm nay chưa có bài nào), “Cần nạp bài” (chỉ còn tối đa 1 bài sắp tới hoặc lịch đệm không quá 1 ngày), “Đã đủ bài”. “Lịch dự trữ” cho biết còn bao nhiêu ngày có bài hẹn. Nút “Lên lịch ngay” nhảy tới trang Lên lịch Youtube hoặc Lên lịch Pippit tùy nền tảng của kênh.',
-      tip: 'Giữ lịch đệm từ vài ngày trở lên để không đứt mạch đăng khi gặp sự cố.',
+      name: 'Cần xử lý',
+      what: 'Danh sách việc trong ngày, hiện 4 việc đầu (bấm “Xem thêm” để mở hết). Bài đăng lỗi được nhắc trong 2 ngày. Khối này chỉ báo xanh “Không có việc cần xử lý” khi đã tải đủ dữ liệu.',
     },
     {
       id: 'lich-7-ngay',
-      name: 'Lịch phát sóng 7 ngày tới',
-      what: 'Biểu đồ các bài hẹn giờ trong 7 ngày tới; di chuột qua từng ngày để xem chi tiết, “Xem chi tiết lịch” mở bảng tình trạng từng kênh (lịch đăng, số bài sắp tới). Lịch đầy đủ theo tháng nằm ở trang Lịch sử → Lịch phát sóng.',
-    },
-    {
-      id: 'san-luong',
-      name: 'Sản lượng video 7 ngày qua',
-      what: 'Số video thành phẩm làm ra mỗi ngày. Có thể chuyển giữa “Video Hoàn Chỉnh (Exports)” (chỉ video ghép hoàn chỉnh) và “Toàn Bộ Media AI” (tính cả phân đoạn Veo).',
+      name: 'Lịch đăng 7 ngày tới',
+      what: 'Các bài theo từng ngày, kèm nền tảng (YT, TT, FB) và giờ. Bài lỗi có nền đỏ, gạch ngang và không tính vào số bài chờ đăng; rê chuột để xem lý do. “Xem cả tháng” mở trang Lịch sử.',
     },
     {
       id: 'du-an-gan-day',
-      name: 'Dự án video xuất xưởng gần nhất',
-      what: 'Thư viện thành phẩm: phát xem nhanh (“Phát video toàn cảnh”) và mở thư mục chứa file trong Windows Explorer.',
+      name: 'Video gần đây',
+      what: '4 video hoàn chỉnh mới nhất (chưa có thì hiện clip lẻ). Bấm ảnh để phát, bấm biểu tượng thư mục để mở file trong Windows Explorer.',
     },
     {
-      id: 'the-nhanh',
-      name: 'Thẻ truy cập nhanh',
-      what: 'Lối tắt tới Canvas AI (“AI Product-to-Video”), Veo Studio (“Veo Generative Studio”) và Lên Lịch Đa Kênh (YouTube Shorts & TikTok).',
+      id: 'ma-tran-kenh',
+      name: 'Kênh',
+      what: 'Mỗi kênh một dòng, kênh cần chú ý nằm trên: “Chưa có bài” (hôm nay chưa có bài nào), “Sắp hết bài” (chỉ có bài cho hôm nay), “Đủ bài”. “Xem chi tiết kênh” mở bảng tình trạng từng kênh.',
+      tip: 'Giữ lịch đệm từ vài ngày trở lên để không đứt mạch đăng khi gặp sự cố.',
+    },
+    {
+      id: 'san-luong',
+      name: 'Video đã tạo 7 ngày qua',
+      what: 'Số video làm ra mỗi ngày. “Hoàn chỉnh” chỉ tính video ghép xong; “Tất cả clip” tính cả clip lẻ và phân đoạn Veo.',
     },
   ],
   concepts: [
-    { term: 'Mức đệm (buffer)', meaning: 'Số ngày khác nhau, từ hôm nay trở đi, đang có bài hẹn giờ. Càng nhiều thì càng an toàn.' },
+    { term: 'Hôm nay có N bài', meaning: 'Gồm cả bài đã lên và bài hẹn giờ lát nữa mới lên trong ngày.' },
     { term: 'Kênh', meaning: 'Một kênh YouTube hoặc một Fanpage/tài khoản Pippit mà app theo dõi lịch đăng.' },
   ],
   problems: [
     {
-      symptom: 'Hiện “Chưa có kênh nào được cấu hình giám sát”',
-      fix: 'Kết nối kênh YouTube hoặc tài khoản Pippit (có Fanpage) trong Cài đặt, rồi bấm đồng bộ lại.',
+      symptom: 'Báo “Không tải được …” ở đầu trang',
+      fix: 'App chưa kết nối được máy chủ nội bộ (thường do vừa mở app). Trang tự thử lại sau vài giây; bạn có thể bấm “Thử lại ngay”. Nếu không hết, tắt và mở lại app.',
+    },
+    {
+      symptom: 'Hiện “Chưa kết nối kênh nào”',
+      fix: 'Kết nối kênh YouTube hoặc tài khoản Pippit (có Fanpage) trong Cài đặt, rồi bấm “Làm mới”.',
       link: 'Cài đặt',
     },
     {
       symptom: 'Số liệu không cập nhật',
-      fix: 'Bấm nút đồng bộ dữ liệu thời gian thực ở góc trang (“Đang đồng bộ…” sẽ hiện).',
+      fix: 'Bấm “Làm mới” ở góc trên để lấy dữ liệu mới nhất từ YouTube và Pippit.',
     },
     {
-      symptom: 'Kênh báo “Chưa đăng hôm nay” dù bạn đã đăng',
+      symptom: 'Kênh báo “Chưa có bài” dù bạn đã đăng',
       fix: 'Dashboard chỉ tính bài đăng/hẹn giờ qua app (YouTube, Pippit) theo giờ Việt Nam. Bài đăng thủ công ngoài app không được tính.',
     },
     {
-      symptom: 'Thư viện thành phẩm trống',
-      fix: 'Chưa có video ghép hoàn chỉnh. Làm video ở Chiến dịch AI, Canvas AI hoặc Recap & Audio trước.',
+      symptom: 'Chưa có video nào trong “Video gần đây”',
+      fix: 'Làm video ở Chiến dịch AI, Canvas AI hoặc Recap & Audio trước.',
       link: 'Chiến dịch AI',
     },
   ],
   related: ['Canvas AI', 'Veo Studio', 'Lên lịch Youtube', 'Lên lịch Pippit', 'Lịch sử'],
-  changes: [],
+  changes: [
+    { date: '2026-12-07', text: 'Dashboard làm lại: khối “Cần xử lý” lên đầu trang, báo rõ khi không tải được dữ liệu (trước đây có thể hiện nhầm “Đã đủ bài”), thêm mức “Sắp hết bài” và bài đăng lỗi.' },
+  ],
 }
