@@ -47,7 +47,7 @@ export const canvasAiDoc: HelpDoc = {
     {
       id: 'thanh-cong-cu',
       name: 'Thanh đầu',
-      what: 'Bên trái là ba tab; chấm xanh cạnh tên tab nghĩa là tab đó đang chạy. Bên phải: trạng thái Google Flow (báo đỏ khi mất kết nối, bấm để xem cách sửa), menu “Thư viện” (video, ảnh; mỗi trang tối đa 50 mục) và nút chính của tab đang mở.',
+      what: 'Bên trái là ba tab; chấm xanh cạnh tên tab nghĩa là tab đó đang chạy. Trạng thái Google Flow nằm ở thanh đầu app. Bên phải: menu “Thư viện” (video, ảnh; mỗi trang tối đa 50 mục) và nút chính của tab đang mở.',
       how: [
         'Đổi tab hoặc sang trang khác không làm mất ảnh, kịch bản, kết quả; lượt đang chạy vẫn chạy tiếp. Tắt hẳn app thì Kịch Bản Liên Hoàn và Motion Control bắt đầu lại từ đầu (Muse Canvas có tự lưu).',
         'Kịch Bản Liên Hoàn: menu ⋯ có “Làm lại từ đầu” (xóa mọi thứ trên sơ đồ, có hỏi trước) và “Xóa node chưa nối dây”.',
@@ -223,7 +223,7 @@ export const canvasAiDoc: HelpDoc = {
   ],
   related: ['Veo Studio', 'Chiến dịch AI', 'Xóa Watermark', 'Voices', 'Thư viện nhạc', 'Cài đặt'],
   changes: [
-    { date: '2026-12-07', text: 'Canvas AI: đổi tab hoặc sang trang khác không còn mất dữ liệu đang làm; thanh đầu gọn lại (nút chạy không còn bị khuất), có trạng thái Flow và chấm “đang chạy” trên tab; “Làm lại từ đầu” hỏi trước khi xóa; nhớ tab mở lần cuối.' },
+    { date: '2026-12-07', text: 'Canvas AI: đổi tab hoặc sang trang khác không còn mất dữ liệu đang làm; thanh đầu gọn lại (nút chạy không còn bị khuất), có chấm “đang chạy” trên tab; “Làm lại từ đầu” hỏi trước khi xóa; nhớ tab mở lần cuối.' },
     { date: '2026-11-25', text: 'Muse Canvas — node Ingredients (video + ảnh): video tham chiếu và ảnh tham chiếu đều không còn bắt buộc — chạy được đủ 4 kiểu (video + 1–5 ảnh, chỉ video + prompt, chỉ 1–3 ảnh + prompt, hoặc chỉ prompt 10s).' },
     { date: '2026-11-25', text: 'Muse Canvas: thêm thanh chat ChatGPT nổi dưới đáy canvas (ngữ cảnh tạm thời, reset khi tắt app; xoay vòng tài khoản GPT, fail-fast báo rõ khi tất cả bận/tạm giới hạn; đính kèm ảnh trên canvas; nút “Ra Ô prompt”).' },
     { date: '2026-11-25', text: 'Muse Canvas: cổng vào dồn hết về cạnh trái node (cổng Prompt không còn ở đỉnh), xếp từ trên xuống Text → Image → Video; cổng và dây có icon màu theo loại nội dung, icon hiện sát cổng vào trên dây khi đã nối.' },

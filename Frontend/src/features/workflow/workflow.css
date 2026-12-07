@@ -5,7 +5,7 @@
   overflow: hidden !important;
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 58px);
+  height: calc(100vh - var(--topbar-h));
 }
 
 .workflow-container {
@@ -29,27 +29,6 @@
   min-height: 0;
   width: 100%;
   overflow: hidden;
-}
-
-/* Thanh đầu app (breadcrumb) */
-.topbar {
-  height: 52px !important;
-  padding: 0 22px !important;
-  border-bottom: 1px solid #e2e8f0 !important;
-}
-
-.breadcrumbs {
-  display: flex !important;
-  align-items: center !important;
-  gap: 8px !important;
-  color: #64748b !important;
-  font-size: 13px !important;
-  font-weight: 500 !important;
-}
-
-.breadcrumbs strong {
-  color: #0f172a !important;
-  font-weight: 600 !important;
 }
 
 .wf-btn {

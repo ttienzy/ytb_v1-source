@@ -1,9 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { AlertCircle, AlertTriangle, CheckCircle2, Loader2, Search } from 'lucide-react'
+import { Loader2, Search } from 'lucide-react'
 import { Sidebar } from './components/layout/Sidebar'
 import { getDailyPublishingSummary } from './features/monitor/services/monitorApi'
 import type { PublisherDailySummary } from './features/monitor/types'
 import { DashboardPage } from './features/dashboard/DashboardPage'
+import { Topbar } from './features/topbar/Topbar'
 import { KeepAlive } from './shared/KeepAlive'
 
 const BgmPage = lazy(() => import('./features/bgm/BgmPage').then(module => ({ default: module.BgmPage })))
@@ -117,79 +118,13 @@ export function App() {
         summary={monitorSummary}
       />
       <main className="main-content">
-        <header className="topbar">
-          <div className="breadcrumbs">
-            <span>Workspace</span>
-            <span>/</span>
-            <strong>{activePage}</strong>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            {/* Daily Publishing Health Pill Button */}
-            {monitorSummary && monitorSummary.total_channels > 0 && (
-              <button
-                type="button"
-                onClick={() => setShowHealthModal(true)}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '5px 12px',
-                  borderRadius: 20,
-                  fontSize: 12,
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  border:
-                    monitorSummary.unposted_count > 0
-                      ? '1px solid #fecdd3'
-                      : monitorSummary.warning_count > 0
-                      ? '1px solid #fde68a'
-                      : '1px solid #bbf7d0',
-                  background:
-                    monitorSummary.unposted_count > 0
-                      ? '#fff1f2'
-                      : monitorSummary.warning_count > 0
-                      ? '#fffbeb'
-                      : '#f0fdf4',
-                  color:
-                    monitorSummary.unposted_count > 0
-                      ? '#e11d48'
-                      : monitorSummary.warning_count > 0
-                      ? '#b45309'
-                      : '#15803d',
-                  transition: 'all 0.15s ease',
-                }}
-                title="Bấm để xem chi tiết trạng thái đăng bài của từng kênh hôm nay"
-              >
-                {monitorSummary.unposted_count > 0 ? (
-                  <>
-                    <AlertCircle size={14} color="#e11d48" />
-                    <span>⚠️ {monitorSummary.unposted_count} kênh chưa đăng hôm nay</span>
-                  </>
-                ) : monitorSummary.warning_count > 0 ? (
-                  <>
-                    <AlertTriangle size={14} color="#d97706" />
-                    <span>🟡 {monitorSummary.warning_count} kênh cần nạp thêm lịch</span>
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 size={14} color="#16a34a" />
-                    <span>🟢 Đã đủ bài hôm nay</span>
-                  </>
-                )}
-              </button>
-            )}
-
-            <button
-              type="button"
-              className="help-button"
-              onClick={() => setShowHelpDrawer(true)}
-              title="Mở cẩm nang hướng dẫn sử dụng (F1 / ?)"
-            >
-              ?
-            </button>
-          </div>
-        </header>
+        <Topbar
+          activePage={activePage}
+          onNavigate={setActivePage}
+          monitorSummary={monitorSummary}
+          onOpenChannelHealth={() => setShowHealthModal(true)}
+          onOpenHelp={() => setShowHelpDrawer(true)}
+        />
 
         {activePage !== 'Canvas AI' && (
         <Suspense fallback={<div className="content-wrap"><PageLoading /></div>}>

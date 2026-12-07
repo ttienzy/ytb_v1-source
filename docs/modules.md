@@ -103,7 +103,8 @@ Xem [campaign-engine.md](campaign-engine.md).
 - `app/externals/gdrive/` (`/api/gdrive`): OAuth cục bộ, redirect `http://localhost:8080/`, chọn thư mục đích, `upload`. Dùng để sao lưu video Recap/Audio và đồng bộ kết quả xóa watermark. Cấu hình trong `config.json` (khóa `google_drive`); file tạm ở `temp_gdrive/` (đường dẫn tương đối theo cwd).
 
 ### Dashboard & Monitor (`dashboard`, `monitor`) — *Cấu trúc*
-- `app/publisher_monitor/` (`/api/publisher-monitor`: `daily-status`, `calendar-events`): tổng hợp lịch đăng từ Pippit + YouTube (đọc các file tasks và `config.json`) để tính kênh nào hôm nay chưa đăng. `App.tsx` poll mỗi 60 s và hiện pill trạng thái + badge trên sidebar.
+- `app/publisher_monitor/` (`/api/publisher-monitor`: `daily-status`, `calendar-events`): tổng hợp lịch đăng từ Pippit + YouTube (đọc các file tasks và `config.json`) để tính kênh nào hôm nay chưa đăng. `App.tsx` poll mỗi 60 s để hiện nhãn kênh trên thanh đầu + badge trên sidebar.
+- Thanh đầu app (`features/topbar/`): việc đang chạy (`/api/veo/jobs/active`, `/api/muse-studio/active`, `museRuns`), Flow + credit (`/api/veo/status`; credit 0 = chưa đọc được), độ trễ mạng (Electron `electron/networkProbe.ts` đo bắt tay TCP tới labs.google qua IPC `network:probe`).
 
 ### Lịch sử (`history`) — *Cấu trúc*
 - Trang có 4 tab: lịch đăng (`PublishingCalendarTab`, dữ liệu từ `/api/publisher-monitor/calendar-events`), Studio (lịch sử Recap qua `/api/recap/jobs`, nghe lại giọng từng đoạn, đăng; có nhánh `recap`/`media`), Pippit, YouTube. Không có API riêng cho "Lịch sử".

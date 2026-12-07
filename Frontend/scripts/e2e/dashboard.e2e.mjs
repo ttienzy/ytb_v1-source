@@ -62,7 +62,7 @@ const go = async (label) => {
   await page.locator('.sidebar, aside, nav').getByText(label, { exact: true }).first().click()
   await page.waitForSelector('.dsh')
 }
-const crumb = () => page.locator('.breadcrumbs strong').innerText()
+const crumb = () => page.locator('.tb-title').innerText()
 
 try {
   await page.waitForLoadState('domcontentloaded')

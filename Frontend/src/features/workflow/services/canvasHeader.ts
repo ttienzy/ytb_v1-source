@@ -44,12 +44,3 @@ export function isChainingBusy(nodes: Pick<Node, 'data'>[]): boolean {
     return Array.isArray(data.scenes) && data.scenes.some((s: { isRendering?: boolean }) => Boolean(s?.isRendering))
   })
 }
-
-export type FlowState = 'checking' | 'ready' | 'off' | 'unknown'
-
-/** `unknown` = không hỏi được backend; KHÁC với `off` = hỏi được và Flow chưa kết nối. */
-export function flowState(status: { bridge_running: boolean; extension: { connected: boolean } } | null, failed: boolean): FlowState {
-  if (failed) return 'unknown'
-  if (!status) return 'checking'
-  return status.bridge_running && status.extension.connected ? 'ready' : 'off'
-}

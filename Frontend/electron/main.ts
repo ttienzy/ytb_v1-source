@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell } from 'electron'
 import type { AppUpdater } from 'electron-updater'
 import { isNewerVersion } from './version.ts'
+import { probe } from './networkProbe.ts'
 import { basename, delimiter, join } from 'node:path'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -332,6 +333,7 @@ ipcMain.handle('video:choose-folder', async () => {
   const result = await dialog.showOpenDialog(mainWindow ?? undefined, { properties: ['openDirectory', 'createDirectory'] })
   return result.canceled ? null : result.filePaths[0]
 })
+ipcMain.handle('network:probe', (_event, targets: unknown) => probe(targets))
 ipcMain.handle('video:get-default-folder', () => app.getPath('downloads'))
 
 ipcMain.handle('video:save-file', async (_event, payload: { folder: string; name: string; data: ArrayBuffer }) => {

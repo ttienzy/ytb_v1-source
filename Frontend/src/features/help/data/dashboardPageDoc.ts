@@ -57,6 +57,9 @@ export const dashboardPageDoc: HelpDoc = {
     },
   ],
   concepts: [
+    { term: 'Thanh đầu app: “N việc đang chạy”', meaning: 'Số job Flow, lượt Muse Studio và node Muse Canvas đang chạy, hiện ở mọi trang; tự ẩn khi không có việc. Bấm để xem từng việc.' },
+    { term: 'Thanh đầu app: Flow và credit', meaning: 'Flow đã kết nối chưa và số dư đọc được gần nhất (có thể cũ hơn số trên trang Flow). Bấm để “Đọc lại số dư” hoặc xem cách kết nối.' },
+    { term: 'Thanh đầu app: biểu tượng sóng và số ms', meaning: 'Độ trễ mạng tới Google Flow, đo 15 giây một lần: dưới 150 ms là tốt, 150–400 ms hơi chậm, trên 400 ms là chậm. Đây là độ trễ, không phải tốc độ tải lên. Bấm để xem thêm Meta Muse và máy chủ nội bộ.' },
     { term: 'Hôm nay có N bài', meaning: 'Gồm cả bài đã lên và bài hẹn giờ lát nữa mới lên trong ngày.' },
     { term: 'Kênh', meaning: 'Một kênh YouTube hoặc một Fanpage/tài khoản Pippit mà app theo dõi lịch đăng.' },
   ],
@@ -86,6 +89,7 @@ export const dashboardPageDoc: HelpDoc = {
   ],
   related: ['Canvas AI', 'Veo Studio', 'Lên lịch Youtube', 'Lên lịch Pippit', 'Lịch sử'],
   changes: [
+    { date: '2026-12-07', text: 'Thanh đầu app: thêm số việc đang chạy, trạng thái Flow kèm credit và độ trễ mạng, hiện ở mọi trang.' },
     { date: '2026-12-07', text: 'Dashboard làm lại: khối “Cần xử lý” lên đầu trang, báo rõ khi không tải được dữ liệu (trước đây có thể hiện nhầm “Đã đủ bài”), thêm mức “Sắp hết bài” và bài đăng lỗi.' },
   ],
 }

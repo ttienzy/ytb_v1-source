@@ -31,7 +31,6 @@ import { RemovableEdge } from './edges/RemovableEdge'
 import { KeepAlive } from '../../shared/KeepAlive'
 import { WorkflowToolbar } from './components/WorkflowToolbar'
 import { useConfirm } from './components/ConfirmDialog'
-import { useFlowStatus } from './hooks/useFlowStatus'
 import { CANVAS_TAB_KEY, isChainingBusy, restoreTab, type CanvasTabId } from './services/canvasHeader'
 import { museRuns } from './services/museRunRegistry'
 import { initialNodes, initialEdges } from './initialElements'
@@ -107,7 +106,6 @@ function WorkflowCanvas({ active = true, setActivePage }: WorkflowPageProps) {
   const [motionRunning, setMotionRunning] = useState(false)
   const [museRunning, setMuseRunning] = useState(false)
   const [confirm, confirmDialog] = useConfirm()
-  const flow = useFlowStatus(active)
 
   // museRuns là Map thường (không phát sự kiện) nên hỏi định kỳ để hiện chấm "đang chạy" trên tab Muse.
   useEffect(() => {
@@ -2090,7 +2088,6 @@ function WorkflowCanvas({ active = true, setActivePage }: WorkflowPageProps) {
         activeTab={activeTab}
         onTabChange={changeTab}
         running={{ chaining: isRunning || isChainingBusy(nodes), motion: motionRunning, muse: museRunning }}
-        flow={flow}
         exportedCount={exportedCount}
         imageCount={imageCount}
         onOpenLibrary={() => setIsLibraryOpen(true)}

@@ -57,8 +57,8 @@
    video bên trong không co thì video tràn đè lên hội thoại): video có chiều cao tính sẵn theo khung nhìn,
    chỉ hội thoại nhận phần còn lại và tự cuộn. Thấp hơn ngưỡng thì quay về cuộn cả trang. */
 @media (min-width: 1101px) and (min-height: 760px) {
-  /* .content-wrap: topbar 66px, đệm trên 22px, đệm dưới 48px */
-  .ms-page { height: calc(100vh - 66px - 22px - 48px); }
+  /* trừ thanh đầu app và đệm của .content-wrap: trên 22px, dưới 48px */
+  .ms-page { height: calc(100vh - var(--topbar-h) - 22px - 48px); }
   .ms-page > * { flex-shrink: 0; }
   .ms-page > .ms-split { flex: 1 1 auto; min-height: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch; }
   .ms-split > .ms-col { min-height: 0; }

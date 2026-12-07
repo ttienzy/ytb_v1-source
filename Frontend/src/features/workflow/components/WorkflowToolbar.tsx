@@ -1,7 +1,6 @@
 import { useRef } from 'react'
 import { Clapperboard, Crosshair, Film, FolderOpen, ImageIcon, MoreHorizontal, RotateCcw, Trash2, Zap, Loader2 } from 'lucide-react'
-import { openHelp } from '../../help/openHelp'
-import { CANVAS_TABS, nextTab, runLabel, type CanvasTabId, type FlowState } from '../services/canvasHeader'
+import { CANVAS_TABS, nextTab, runLabel, type CanvasTabId } from '../services/canvasHeader'
 import { ToolbarMenu } from './ToolbarMenu'
 import './workflowToolbar.css'
 
@@ -11,18 +10,10 @@ const TAB_INFO: Record<CanvasTabId, { title: string; description: string; Icon: 
   muse: { title: 'Muse Canvas', description: 'Canvas tự do: tạo ảnh, kịch bản bằng Muse hoặc ChatGPT rồi tạo clip Flow', Icon: Clapperboard },
 }
 
-const FLOW_TEXT: Record<FlowState, string> = {
-  checking: 'Đang kiểm tra Flow',
-  ready: 'Flow sẵn sàng',
-  off: 'Flow chưa kết nối',
-  unknown: 'Chưa rõ trạng thái Flow',
-}
-
 interface WorkflowToolbarProps {
   activeTab: CanvasTabId
   onTabChange: (tab: CanvasTabId) => void
   running: Record<CanvasTabId, boolean>
-  flow: FlowState
   exportedCount: number
   imageCount: number
   onOpenLibrary: () => void
@@ -78,18 +69,6 @@ export function WorkflowToolbar(p: WorkflowToolbarProps) {
       </div>
 
       <div className="wfh-actions">
-        <button
-          type="button"
-          className={`wfh-flow is-${p.flow}`}
-          disabled={p.flow === 'ready' || p.flow === 'checking'}
-          aria-label={FLOW_TEXT[p.flow]}
-          title={p.flow === 'off' ? 'Bấm để xem cách kết nối Google Flow' : p.flow === 'unknown' ? 'App chưa hỏi được máy chủ nội bộ, đang tự thử lại' : FLOW_TEXT[p.flow]}
-          onClick={() => openHelp('Canvas AI', 'problems')}
-        >
-          <i className="wfh-dot" aria-hidden="true" />
-          <span>{FLOW_TEXT[p.flow]}</span>
-        </button>
-
         <ToolbarMenu
           label="Thư viện"
           icon={<FolderOpen size={15} aria-hidden="true" />}

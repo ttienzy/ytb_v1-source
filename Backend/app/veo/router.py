@@ -159,6 +159,13 @@ def list_jobs():
     return service.get_all_jobs()
 
 
+# Phải đứng trước /jobs/{job_id}, nếu không "active" bị hiểu là một job_id.
+@router.get("/jobs/active", response_model=list[VeoJobOut])
+def list_active_jobs():
+    """Các job đang chạy (thanh đầu app hỏi định kỳ)."""
+    return service.get_active_jobs()
+
+
 @router.get("/jobs/{job_id}", response_model=VeoJobOut)
 def get_job(job_id: str):
     """Lấy trạng thái job theo ID."""

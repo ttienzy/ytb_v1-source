@@ -16,7 +16,7 @@ if (!existsSync(VIDEO)) spawnSync(ffmpeg, ['-y', '-f', 'lavfi', '-i', 'testsrc=s
 if (!existsSync(IMAGE)) spawnSync(ffmpeg, ['-y', '-f', 'lavfi', '-i', 'color=c=teal:s=256x256', '-frames:v', '1', IMAGE])
 
 // ---- Flow giả
-const flow = { connected: true, backendDown: false, submits: 0, jobStatus: 'generating' }
+const flow = { submits: 0, jobStatus: 'generating' }
 const project = (name = 'P') => ({ id: 'p1', name, flow_project_id: '11111111-1111-4111-8111-111111111111', is_active: true, created_at: '' })
 const job = () => ({
   job_id: 'job-e2e-1', status: flow.jobStatus, progress: 50, current_step: 'Flow đang xử lý (giả lập)', output_files: flow.jobStatus === 'done' ? ['e2e.mp4'] : [], error: null, deduplicated: false,
@@ -26,13 +26,14 @@ async function mockFlow(page) {
     const url = r.request().url()
     const method = r.request().method()
     if (method === 'OPTIONS') return mockJson(r, {})
-    if (/\/status/.test(url)) return flow.backendDown ? r.abort() : mockJson(r, { bridge_running: true, bridge_port: 1, bridge_uptime_seconds: 1, secret_generated: true, extension: { connected: flow.connected }, accounts: [], captcha_queue_size: 0, total_captcha_solved: 0, last_captcha_at: null })
+    if (/\/status/.test(url)) return mockJson(r, { bridge_running: true, bridge_port: 1, bridge_uptime_seconds: 1, secret_generated: true, extension: { connected: true }, accounts: [], captcha_queue_size: 0, total_captcha_solved: 0, last_captcha_at: null })
     if (/\/upload-video/.test(url)) return mockJson(r, { ok: true, media_id: 'media-e2e', project_id: 'p1', filename: 'a.mp4' })
     if (/\/upload-image/.test(url)) return mockJson(r, { file_id: 'f1', file_path: 'C:/e2e/a.png' })
     if (/\/jobs$/.test(url) && method === 'POST') {
       flow.submits += 1
       return mockJson(r, job())
     }
+    if (/\/jobs\/active/.test(url)) return mockJson(r, flow.submits > 0 && flow.jobStatus !== 'done' ? [job()] : [])
     if (/\/jobs\//.test(url)) return mockJson(r, job())
     if (/\/jobs/.test(url)) return mockJson(r, [])
     if (/\/projects\/active/.test(url)) return mockJson(r, project())
@@ -83,10 +84,6 @@ try {
   }
   await page.setViewportSize({ width: 1440, height: 860 })
   t.ok('Motion chỉ còn 1 thanh đầu, không còn cột trái', (await page.locator('.mf-subbar, .mf-palette').count()) === 0)
-
-  // ---- trạng thái Flow
-  const flowPill = page.locator('.wfh-flow')
-  t.ok('Flow sẵn sàng', /is-ready/.test(await flowPill.getAttribute('class')))
 
   // ---- tab: bàn phím
   await page.getByRole('tab', { name: /Motion/ }).focus()
@@ -198,24 +195,12 @@ try {
   await page.keyboard.press('Escape')
   t.ok('Esc đóng menu Thêm node', (await page.locator('.mc-addmenu').count()) === 0)
 
-  // ---- nhớ tab sau khi mở lại app; Flow mất kết nối / không hỏi được là hai trạng thái
-  flow.connected = false
+  // ---- nhớ tab sau khi mở lại app
   await page.reload()
   await page.waitForTimeout(1200)
   await nav('Canvas AI')
   await page.waitForSelector('.wfh')
-  await page.waitForTimeout(1000)
   t.ok('mở lại app: về đúng tab cuối', /Muse/.test(await selectedTab()), await selectedTab())
-  t.ok('Flow mất kết nối: báo đỏ', (await flowPill.innerText()) === 'Flow chưa kết nối', await flowPill.innerText())
-  await flowPill.click()
-  await page.waitForTimeout(900)
-  t.ok('bấm vào thì mở hướng dẫn cách sửa', await page.getByText(/Extension Flow chưa kết nối/).first().isVisible())
-  flow.backendDown = true
-  await page.reload()
-  await page.waitForTimeout(1200)
-  await nav('Canvas AI')
-  await page.waitForTimeout(1500)
-  t.ok('không hỏi được trạng thái: không báo nhầm là Flow hỏng', (await flowPill.innerText()) === 'Chưa rõ trạng thái Flow', await flowPill.innerText())
 } catch (e) {
   t.ok('kịch bản chạy hết', false, String(e).split('\n').slice(0, 2).join(' '))
   await shot('canvas-error').catch(() => {})

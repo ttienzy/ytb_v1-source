@@ -20,18 +20,23 @@ export interface UpdaterStatusEvent {
   currentVersion?: string
 }
 
-interface Window {
-  desktop?: {
-    platform: string
-    getPathForFile: (file: File) => string
-    chooseVideoFolder: () => Promise<string | null>
-    getDefaultVideoFolder: () => Promise<string>
-    saveVideoFile: (folder: string, name: string, data: ArrayBuffer) => Promise<string>
-    getAppVersion: () => Promise<string>
-    getUpdaterStatus: () => Promise<UpdaterStatusEvent>
-    checkForUpdates: () => Promise<UpdaterStatusEvent>
-    startDownloadUpdate: () => Promise<{ ok?: boolean; error?: string }>
-    quitAndInstall: () => Promise<void>
-    onUpdaterStatus: (callback: (data: UpdaterStatusEvent) => void) => () => void
+// File này có export nên là module: phải khai báo Window trong `declare global` thì nơi khác mới thấy window.desktop.
+declare global {
+  interface Window {
+    desktop?: {
+      platform: string
+      getPathForFile: (file: File) => string
+      chooseVideoFolder: () => Promise<string | null>
+      getDefaultVideoFolder: () => Promise<string>
+      saveVideoFile: (folder: string, name: string, data: ArrayBuffer) => Promise<string>
+      /** Độ trễ (ms) tới từng nơi, null = không tới được. Thiếu khi app chưa mở lại sau khi cập nhật. */
+      probeNetwork?: (targets: ('flow' | 'muse' | 'internet')[]) => Promise<{ flow?: number | null; muse?: number | null; internet?: number | null }>
+      getAppVersion: () => Promise<string>
+      getUpdaterStatus: () => Promise<UpdaterStatusEvent>
+      checkForUpdates: () => Promise<UpdaterStatusEvent>
+      startDownloadUpdate: () => Promise<{ ok?: boolean; error?: string }>
+      quitAndInstall: () => Promise<void>
+      onUpdaterStatus: (callback: (data: UpdaterStatusEvent) => void) => () => void
+    }
   }
 }

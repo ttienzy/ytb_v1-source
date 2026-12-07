@@ -1,0 +1,234 @@
+/* Nội dung thanh đầu app (khung .topbar nằm ở styles.css). Class bắt đầu bằng tb-. */
+.tb-title {
+  min-width: 0;
+  overflow: hidden;
+  color: #0f172a;
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tb-items {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin-left: 16px;
+}
+
+.tb-items .help-button {
+  width: 28px;
+  height: 28px;
+  margin-left: 6px;
+  cursor: pointer;
+}
+
+.tb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: none;
+  color: #475569;
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tb-chip:hover,
+.tb-chip[aria-expanded='true'] {
+  background: #f1f5f9;
+}
+
+.tb-chip em {
+  font-style: normal;
+}
+
+.tb-chip svg {
+  flex-shrink: 0;
+}
+
+.tb-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* Bình thường thì chữ xám, chỉ biểu tượng có màu; có vấn đề mới tô nền. */
+.tb-chip.is-ready .tb-dot,
+.tb-chip.is-good svg,
+.tb-chip.is-ok svg {
+  color: #16a34a;
+}
+
+.tb-chip.is-tasks {
+  background: #eef2ff;
+  color: #4338ca;
+}
+
+.tb-chip.is-fair,
+.tb-chip.is-warn,
+.tb-chip.is-unknown {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.tb-chip.is-poor,
+.tb-chip.is-offline,
+.tb-chip.is-no-flow,
+.tb-chip.is-off,
+.tb-chip.is-bad {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.tb-items button:focus-visible {
+  outline: 2px solid #4f46e5;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tb-spin {
+    animation: tbSpin 1s linear infinite;
+  }
+}
+
+@keyframes tbSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Bảng nhỏ */
+.tb-pop {
+  position: relative;
+}
+
+.tb-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  width: 300px;
+  max-height: calc(100vh - 80px);
+  padding: 12px;
+  overflow-y: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.tb-panel-title {
+  font-weight: 600;
+}
+
+.tb-panel :where(p, ul, dl, dd) {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tb-panel p,
+.tb-panel small,
+.tb-rows dt {
+  color: #475569;
+}
+
+.tb-panel small {
+  font-size: 12px;
+}
+
+.tb-rows {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tb-rows > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tb-rows dt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tb-rows dd {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.tb-tasks {
+  align-self: stretch;
+}
+
+.tb-tasks li {
+  padding: 8px 0;
+  border-top: 1px solid #f1f5f9;
+}
+
+.tb-tasks li:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.tb-tasks b,
+.tb-tasks small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.tb-tasks b {
+  font-weight: 500;
+}
+
+.tb-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  background: none;
+  color: #4f46e5;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tb-link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.tb-link:disabled {
+  color: #64748b;
+  cursor: default;
+}
+
+/* Hẹp: rút chữ của mục đang bình thường, giữ nguyên chữ của mục có vấn đề. */
+@media (max-width: 1180px) {
+  .tb-chip em,
+  .tb-chip.is-ready span,
+  .tb-chip.is-ok span {
+    display: none;
+  }
+}

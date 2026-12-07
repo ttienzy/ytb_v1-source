@@ -2185,6 +2185,30 @@ def get_all_jobs() -> list[VeoJobOut]:
     return [_job_to_out(j) for j in sorted_jobs]
 
 
+# Job quá lâu không cập nhật coi như đã chết (job Flow chờ tối đa 18 phút); cùng mốc với FLOW_JOB_STALE_MS ở Desktop/dev.js.
+_ACTIVE_JOB_STALE_SECONDS = 25 * 60
+
+
+def get_active_jobs() -> list[VeoJobOut]:
+    """Chỉ các job đang chạy, mới nhất trước (danh sách đầy đủ nặng hàng trăm KB, không hợp để hỏi liên tục)."""
+    now = datetime.now(timezone.utc)
+
+    def alive(job: dict) -> bool:
+        if job.get("status") not in _ACTIVE_JOB_STATUSES:
+            return False
+        try:
+            updated = datetime.fromisoformat(str(job.get("updated_at") or job.get("created_at")).replace("Z", "+00:00"))
+        except ValueError:
+            return True
+        if updated.tzinfo is None:
+            updated = updated.replace(tzinfo=timezone.utc)
+        return (now - updated).total_seconds() < _ACTIVE_JOB_STALE_SECONDS
+
+    with _jobs_lock:
+        jobs = [j for j in _jobs.values() if alive(j)]
+        return [_job_to_out(j) for j in sorted(jobs, key=lambda j: j.get("created_at", ""), reverse=True)]
+
+
 def delete_job(job_id: str) -> bool:
     """Xóa job khỏi danh sách."""
     if job_id in _jobs:

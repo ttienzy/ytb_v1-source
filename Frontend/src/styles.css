@@ -12,6 +12,8 @@
   --bg3: #f8f9fc;
   --border: #dfe4eb;
   --text: #3d4758;
+  /* Chiều cao thanh đầu app, giống nhau ở mọi trang */
+  --topbar-h: 52px;
 }
 
 * {
@@ -659,22 +661,11 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 66px;
-  padding: 0 28px;
+  height: var(--topbar-h);
+  padding: 0 22px;
   background: #fff;
   border-bottom: 1px solid #e9edf3;
   z-index: 10;
-}
-
-.breadcrumbs {
-  display: flex;
-  gap: 9px;
-  color: #9aa5b5;
-  font-size: 12px;
-}
-
-.breadcrumbs strong {
-  color: #4a5568;
 }
 
 .help-button {

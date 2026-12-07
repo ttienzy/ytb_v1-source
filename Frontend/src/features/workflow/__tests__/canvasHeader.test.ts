@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { flowState, isChainingBusy, nextTab, restoreTab, runLabel } from '../services/canvasHeader.ts'
+import { isChainingBusy, nextTab, restoreTab, runLabel } from '../services/canvasHeader.ts'
 import { SUPPORTED_WORKFLOW_START_TYPES } from '../services/workflowGraph.ts'
 
 test('nhớ tab cuối, giá trị lạ về tab đầu', () => {
@@ -27,14 +27,6 @@ test('đang bận: nhận ra cả clip đang render bên trong node', () => {
   assert.equal(isChainingBusy([{ data: {} }, { data: { scenes: [{ isRendering: false }] } }]), false)
   assert.equal(isChainingBusy([{ data: { isGenerating: true } }]), true)
   assert.equal(isChainingBusy([{ data: { scenes: [{}, { isRendering: true }] } }]), true)
-})
-
-test('không hỏi được backend khác với Flow chưa kết nối', () => {
-  const st = (bridge_running: boolean, connected: boolean) => ({ bridge_running, extension: { connected } })
-  assert.equal(flowState(null, false), 'checking')
-  assert.equal(flowState(null, true), 'unknown')
-  assert.equal(flowState(st(true, true), false), 'ready')
-  assert.equal(flowState(st(true, false), false), 'off')
 })
 
 test('Canvas AI và Motion Control được giữ sống khi chuyển trang / chuyển tab', () => {
