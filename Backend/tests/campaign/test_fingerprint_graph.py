@@ -11,45 +11,42 @@ def test_fingerprint_ignores_key_order_but_not_values():
 
 
 def test_diff_parts_names_what_changed():
-    old = {"params": {"count": 1, "aspect": "16:9"}, "inputs": {"cast": "h1"}, "prompt": {"hash": "p1"}, "tier": "draft"}
-    new = {"params": {"count": 2, "aspect": "16:9"}, "inputs": {"cast": "h2"}, "prompt": {"hash": "p1"}, "tier": "final"}
-    assert diff_parts(old, new) == ["inputs.cast", "params.count", "tier"]
-    assert diff_parts(None, new) == ["inputs.cast", "params.aspect", "params.count", "prompt", "tier"]
+    old = {"params": {"duration": 10, "aspect": "16:9"}, "inputs": {"product_assets": "h1"}, "prompt": {"hash": "p1"}, "tier": "draft"}
+    new = {"params": {"duration": 15, "aspect": "16:9"}, "inputs": {"product_assets": "h2"}, "prompt": {"hash": "p1"}, "tier": "final"}
+    assert diff_parts(old, new) == ["inputs.product_assets", "params.duration", "tier"]
 
 
-def test_graph_is_topological_and_maps_are_declared():
+def test_graph_v4_is_clean_topological_and_sequential():
     seen = set()
     for s in graph.STEPS:
         assert all(d in seen for d in s.deps), s.key
         seen.add(s.key)
-    assert graph.get_step("clip").map_from == "script" and graph.get_step("scene_anchor").map_from == "scene_set"
-    assert graph.get_step("scene_set").kind == "input_params"                 # nguồn phần tử là danh sách trong tham số
-    assert graph.BLOCKS[1] == "Sản phẩm" and len(graph.BLOCKS) == 6
-    assert [s.key for s in graph.STEPS if s.gate] == ["cast_sheet", "scene_anchor", "clip"]
-    assert graph.get_step("clip").paid and graph.get_step("clip").lane == "flow"
-    assert all(graph.get_step(k).isolated for k in ("voice", "assemble", "export_pack"))
+    assert [s.key for s in graph.STEPS] == ["product_assets", "cast", "strategy", "script", "clip", "voice", "assemble"]
+    assert len(graph.BLOCKS) == 3
+    assert [s.key for s in graph.STEPS if s.gate] == []
+    clip = graph.get_step("clip")
+    assert clip.paid and clip.lane == "flow" and clip.map_from == "script" and clip.sequential is True
+    assert all(graph.get_step(k).isolated for k in ("voice", "assemble"))
+    for removed in ("fact_sheet", "cast_sheet", "scene_plate", "scene_anchor", "export_pack", "garment_source"):
+        assert removed not in graph.STEP_BY_KEY
 
 
-def test_ancestors_and_descendants():
-    assert "garment_source" in graph.ancestors("clip") and "scene_plate" in graph.ancestors("clip")
-    assert "clip" in graph.descendants("cast_sheet") and "assemble" in graph.descendants("script")
-    assert "storyboard" not in graph.STEP_BY_KEY and "look" not in graph.STEP_BY_KEY
+def test_clip_cost_verified_and_estimated():
+    assert graph.clip_cost({"duration": 15}, "draft") == 20
+    assert graph.clip_cost({"duration": 6}, "draft") == 6
+    assert graph.clip_cost({"duration": 10}, "final") == 30
+    assert graph.clip_cost({"duration": 15}, "final") == 60
+    assert graph.clip_cost({"duration": 12}, "final") is None
+    assert graph.clip_cost_estimate({"duration": 12}, "final") == 42
+    assert graph.clip_cost({"duration": 99}, "draft") is None
 
 
-def test_clip_cost_only_for_verified_prices():
-    assert graph.clip_cost({"duration": 13}, "final") == 48 and graph.clip_cost({"duration": 6}, "final") == 18
-    assert graph.clip_cost({"duration": 5}, "final") is None and graph.clip_cost_estimate({"duration": 5}, "final") == 15
-    assert graph.clip_cost({"duration": 99}, "draft") is None and graph.clip_cost_estimate({"duration": 99}, "draft") is None
-
-
-def test_formats_are_valid_and_listed_easy_first():
-    lst = formats.list_formats()
-    assert [f["id"] for f in lst][:2] == ["fit_check", "detail_first"] and len(lst) == 7
-    for f in lst:
-        if f.get("mode") == "motion" and f["shots"] == 1:
-            assert f["shot_list"][0]["role"] == "hook"
-        else:
-            assert f["shot_list"][0]["role"] == "hook" and f["shot_list"][-1]["role"] == "cta"
-        assert 1 <= f["scenes"] <= 3
-        assert 3 <= f["total_seconds"] <= 30
-    assert formats.resolve({"format_id": "nope"})["id"] == "fit_check"
+def test_formats_v4_presets_and_durations():
+    presets = formats.list_presets()
+    assert len(presets["angles"]) == 7
+    assert [d["id"] for d in presets["duration_presets"]] == ["10s", "15s", "20s", "30s", "45s"]
+    assert formats.resolve_segment_durations({}) == [15]
+    assert formats.resolve_segment_durations({"duration_preset": "20s"}) == [10, 10]
+    assert formats.resolve_segment_durations({"duration_preset": "30s"}) == [15, 15]
+    assert formats.resolve_segment_durations({"duration_preset": "custom", "custom_segments": [8, 12, 99]}) == [8, 12, 15]
+    assert formats.resolve({"angle_id": "unknown"})["id"] == "product_showcase"

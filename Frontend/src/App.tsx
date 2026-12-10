@@ -196,7 +196,7 @@ export function App() {
         <KeepAlive active={activePage === 'Chiến dịch AI'} className="content-wrap">
           <PageBoundary name="Chiến dịch AI">
           <Suspense fallback={<PageLoading />}>
-            <CampaignPage active={activePage === 'Chiến dịch AI'} />
+            <CampaignPage active={activePage === 'Chiến dịch AI'} onOpenPublisher={() => setActivePage('Lên lịch Pippit')} />
           </Suspense>
           </PageBoundary>
         </KeepAlive>

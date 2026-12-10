@@ -21,7 +21,7 @@ export function NewCampaignForm({ onCreate, autoFocus = true }: { onCreate: (nam
   }
   return (
     <form className="cp-pick-new" onSubmit={e => { e.preventDefault(); void submit() }}>
-      <input className="cp-input" value={name} onChange={e => setName(e.target.value)} placeholder="Tên chiến dịch mới, vd: Áo Haim" aria-label="Tên chiến dịch mới" autoFocus={autoFocus} />
+      <input className="cp-input" value={name} onChange={e => setName(e.target.value)} placeholder="Tên chiến dịch mới, vd: Sữa tắm Weilaiya / Tai nghe…" aria-label="Tên chiến dịch mới" autoFocus={autoFocus} />
       <button type="submit" className="btn-p cp-small" disabled={!name.trim() || saving}>
         {saving ? <Loader2 size={13} className="spinning" /> : <Plus size={13} />} Tạo
       </button>

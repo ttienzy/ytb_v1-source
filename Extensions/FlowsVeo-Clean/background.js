@@ -626,7 +626,7 @@
       } catch {
       }
     }
-    const destinationUrl = flowOnly ? `https://flow.google.com${accountPrefix}/project/${encodeURIComponent(targetProjectId)}` : `${targetOrigin}/project/${targetProjectId}`;
+    const destinationUrl = flowOnly ? `https://flow.google.com${accountPrefix}/project/${encodeURIComponent(targetProjectId)}` : `${targetOrigin}${accountPrefix}/project/${encodeURIComponent(targetProjectId)}`;
     const isChosenTabInDifferentProject = chosenTab && chosenTab.url && /\/project\/[a-zA-Z0-9_-]+/.test(chosenTab.url);
     if (chosenTab && !isChosenTabInDifferentProject) {
       try {

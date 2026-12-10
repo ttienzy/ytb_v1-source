@@ -1,106 +1,206 @@
-"""Format quảng cáo: bản thiết kế có sẵn của một video (số cảnh, danh sách shot với vai, thời lượng, máy quay, gợi ý beat).
+"""Bộ khung Góc quảng cáo (Ad Angles) & cấu hình Thời lượng đa ngành cho Chiến dịch AI v4.
 
-Dữ liệu nằm trong `formats/*.json` để cập nhật theo thị trường mà không đổi code. LLM chỉ điền nội dung vào khung này
-(docs/PLAN_campaign_v3_format_director.md §5.3); số shot, thời lượng, số beat do code quyết, không nhờ LLM đếm.
+Không khóa cứng ngành thời trang, không khóa cứng số shot hay góc máy: chỉ làm điểm xuất phát gợi ý cho LLM,
+người dùng có thể tự do thêm/bớt đoạn và đổi thời lượng (mặc định 15s liền mạch 1 đoạn trên Flow Omni 1.2).
 """
 from __future__ import annotations
 
-import json
-from pathlib import Path
 from typing import Any
 
-FORMATS_DIR = Path(__file__).resolve().parent / "formats"
-ROLES = ("hook", "proof", "detail", "cta")
-MOTIONS = ("minimal", "gentle", "free")
-GARMENT_REFS = ("front", "detail", "back")
-HOOK_TYPES = ("direct", "pain_question", "surprise_visual", "number_signal", "story")
-DEFAULT_FORMAT = "fit_check"
 MIN_DURATION, MAX_DURATION = 3, 15
-# Thứ tự hiển thị: format dễ làm nhất & format thương mại mới lên trước.
-ORDER = ("fit_check", "detail_first", "modular_gmv_max", "motion_trend_clone", "hero_piece", "occasions", "grwm")
+DEFAULT_ANGLE = "product_showcase"
+DEFAULT_DURATION_PRESET = "15s"
+DEFAULT_SEGMENT_DURATIONS = [15]
+
+CATEGORIES: tuple[dict[str, str], ...] = (
+    {"id": "general", "label": "Tổng hợp / Đa ngành"},
+    {"id": "beauty", "label": "Mỹ phẩm & Skincare"},
+    {"id": "fashion", "label": "Thời trang & Phụ kiện"},
+    {"id": "home_tech", "label": "Gia dụng & Công nghệ"},
+    {"id": "fnb", "label": "Thực phẩm & Đồ uống"},
+    {"id": "service", "label": "Dịch vụ & Phần mềm"},
+)
+
+SUBJECT_MODES = ("product_only", "with_cast")
+AUDIO_MODES = ("flow_native", "voice_bgm", "music_only", "silent")
+PRODUCT_REF_ROLES = ("main", "angle", "detail", "context")
+HOOK_TYPES = ("direct", "pain_question", "surprise_visual", "number_signal", "story")
+
+# Preset thời lượng: mặc định 15s (1 lượt Flow liền mạch, không vết ghép).
+# Chọn > 15s tự động tách nhiều đoạn chạy tuần tự: xong đoạn trước -> trích frame cuối làm ảnh tham chiếu #1 cho đoạn sau.
+DURATION_PRESETS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "10s",
+        "label": "10 giây · 1 đoạn",
+        "segments": [10],
+        "desc": "Gọn, tiết kiệm credit nhất để test nhanh 1 góc bán.",
+        "chained": False,
+    },
+    {
+        "id": "15s",
+        "label": "15 giây · 1 đoạn (Mặc định)",
+        "segments": [15],
+        "desc": "Gửi thẳng 1 lượt cho Flow — liền mạch 0–15s, không cắt ghép.",
+        "chained": False,
+        "recommended": True,
+    },
+    {
+        "id": "20s",
+        "label": "20 giây · 2×10s nối khung",
+        "segments": [10, 10],
+        "desc": "Tuần tự D1 → lấy frame cuối → D2. Ở 720p tốn 60 cr (bằng giá 15s!).",
+        "chained": True,
+    },
+    {
+        "id": "30s",
+        "label": "30 giây · 2×15s nối khung",
+        "segments": [15, 15],
+        "desc": "Tuần tự 2 đoạn 15s: đủ đất trình bày Nỗi đau → Demo đa góc → Chốt đơn.",
+        "chained": True,
+    },
+    {
+        "id": "45s",
+        "label": "45 giây · 3×15s nối khung",
+        "segments": [15, 15, 15],
+        "desc": "Review sâu nhiều khía cạnh sản phẩm, nối frame cuối liên tục qua 3 đoạn.",
+        "chained": True,
+    },
+)
+
+AD_ANGLES: tuple[dict[str, Any], ...] = (
+    {
+        "id": "product_showcase",
+        "name_vi": "Trình bày toàn diện sản phẩm",
+        "desc_vi": "Mở bằng góc ấn tượng 0–3s, xoay đều đủ các mặt, cận chất liệu/bao bì và công dụng thực tế, kết CTA.",
+        "best_for_vi": "Mọi sản phẩm cần khách nhìn rõ thiết kế, chất lượng, nhãn mác và cách dùng",
+        "hook_types": ["surprise_visual", "direct", "number_signal"],
+        "guidance": (
+            "Showcase every key facet of the real product smoothly: opening hero reveal (0-3s), "
+            "packaging/texture/detail close-up, real-world usage demonstration (hands/environment), "
+            "and a clean hero closing shot ready for CTA."
+        ),
+    },
+    {
+        "id": "pas",
+        "name_vi": "PAS: Nỗi đau → Giải pháp → Chốt đơn",
+        "desc_vi": "Đánh thẳng vào vấn đề khách hay gặp trong 3 giây đầu, đưa sản phẩm ra xử lý ngay rồi chốt ưu đãi.",
+        "best_for_vi": "Quảng cáo chuyển đổi TikTok Shop / Facebook Reels cần dừng lướt mạnh",
+        "hook_types": ["pain_question", "direct"],
+        "guidance": (
+            "Start with a relatable problem or frustration visually, immediately introduce the real product "
+            "solving it cleanly, highlight the #1 benefit in close-up, and end with a decisive purchase cue."
+        ),
+    },
+    {
+        "id": "demo_result",
+        "name_vi": "Demo / Test thực tế (Result-First)",
+        "desc_vi": "Vào thẳng kết quả hoặc cảnh sử dụng thỏa mãn ở giây 0, rồi zoom cận chứng minh độ thật của sản phẩm.",
+        "best_for_vi": "Mỹ phẩm, đồ gia dụng, đồ ăn, phụ kiện có hiệu ứng/kết cấu bắt mắt",
+        "hook_types": ["surprise_visual", "number_signal"],
+        "guidance": (
+            "Lead immediately with the most visually satisfying texture, pouring/applying/using result in the first 3 seconds, "
+            "then pull back to reveal the full product clearly, show key details, and finish with a crisp hero display."
+        ),
+    },
+    {
+        "id": "before_after",
+        "name_vi": "So sánh / Trước & Sau",
+        "desc_vi": "Tạo tương phản rõ rệt trước khi dùng và sau khi có sản phẩm để làm bật giá trị ngay lập tức.",
+        "best_for_vi": "Sản phẩm giải quyết gọn gàng, làm đẹp, nâng cấp không gian/trải nghiệm",
+        "hook_types": ["pain_question", "surprise_visual"],
+        "guidance": (
+            "Contrast the messy/ordinary 'before' moment briefly, transition smoothly to the clean, upgraded 'after' state "
+            "with the real product featured prominently, close-up proof, and confident finish."
+        ),
+    },
+    {
+        "id": "ugc_review",
+        "name_vi": "Review gần gũi (UGC)",
+        "desc_vi": "Cảm giác quay tự nhiên bằng điện thoại cầm tay, mở hộp/cầm sản phẩm chia sẻ chân thật như người dùng thật.",
+        "best_for_vi": "Ads chạy tự nhiên, giảm cảm giác quảng cáo cứng, dễ kéo bình luận",
+        "hook_types": ["story", "direct", "pain_question"],
+        "guidance": (
+            "Natural handheld smartphone UGC aesthetic, authentic everyday lighting, hands holding/unboxing/showing the product "
+            "naturally to camera (keep face off-frame if product-only mode), honest enthusiastic pacing."
+        ),
+    },
+    {
+        "id": "fashion_fit",
+        "name_vi": "Thời trang / Khoe form & chất vải",
+        "desc_vi": "Cận chất vải, logo, đường may và tổng thể form dáng (chạy tốt cả không lộ mặt hoặc có nhân vật).",
+        "best_for_vi": "Quần áo, túi xách, giày dép, phụ kiện thời trang",
+        "hook_types": ["direct", "surprise_visual", "number_signal"],
+        "guidance": (
+            "Highlight real fabric texture, logo/stitching accuracy, silhouette and drape from multiple clean angles; "
+            "if product-only mode, show flatlay/hanger/hands touching fabric and neck-down styling without face."
+        ),
+    },
+    {
+        "id": "custom",
+        "name_vi": "Tự do (Theo ý tưởng riêng)",
+        "desc_vi": "Bám sát ghi chú sáng tạo bạn nhập trong mục ý tưởng, không gò vào khuôn cố định.",
+        "best_for_vi": "Khi bạn đã có sẵn ý tưởng kịch bản riêng muốn triển khai nhanh",
+        "hook_types": list(HOOK_TYPES),
+        "guidance": "Follow the user's custom creative brief faithfully while keeping the real product clearly featured and visually accurate.",
+    },
+)
+
+ANGLES_BY_ID: dict[str, dict[str, Any]] = {a["id"]: a for a in AD_ANGLES}
+PRESETS_BY_ID: dict[str, dict[str, Any]] = {p["id"]: p for p in DURATION_PRESETS}
 
 
-class FormatError(ValueError):
-    pass
+def get_angle(angle_id: str | None) -> dict[str, Any]:
+    return ANGLES_BY_ID.get(str(angle_id or "").strip(), ANGLES_BY_ID[DEFAULT_ANGLE])
 
 
-def _validate(fmt: dict[str, Any], name: str) -> dict[str, Any]:
-    for key in ("id", "name_vi", "desc_vi", "scenes", "shots"):
-        if key not in fmt:
-            raise FormatError(f"{name}: thiếu trường '{key}'")
-    if not isinstance(fmt["shots"], list) or not fmt["shots"]:
-        raise FormatError(f"{name}: shots phải là danh sách không rỗng")
-    scenes = int(fmt["scenes"])
-    if not 1 <= scenes <= 3:
-        raise FormatError(f"{name}: scenes phải từ 1 tới 3")
-    for i, shot in enumerate(fmt["shots"], start=1):
-        if shot.get("role") not in ROLES:
-            raise FormatError(f"{name} shot {i}: role '{shot.get('role')}' không hợp lệ")
-        if not 1 <= int(shot.get("scene", 1)) <= scenes:
-            raise FormatError(f"{name} shot {i}: scene {shot.get('scene')} ngoài 1..{scenes}")
-        if not MIN_DURATION <= int(shot.get("duration", 0)) <= MAX_DURATION:
-            raise FormatError(f"{name} shot {i}: duration phải 3–15")
-        cam = shot.get("camera") or {}
-        for k in ("angle", "lens", "move"):
-            if not str(cam.get(k) or "").strip():
-                raise FormatError(f"{name} shot {i}: camera.{k} trống")
-        if shot.get("motion", "gentle") not in MOTIONS:
-            raise FormatError(f"{name} shot {i}: motion không hợp lệ")
-        if shot.get("garment_ref", "front") not in GARMENT_REFS:
-            raise FormatError(f"{name} shot {i}: garment_ref không hợp lệ")
-        if not str(shot.get("beat_hint") or "").strip():
-            raise FormatError(f"{name} shot {i}: thiếu beat_hint")
-    mode = str(fmt.get("mode") or "r2v")
-    if mode == "motion" and len(fmt["shots"]) == 1:
-        if fmt["shots"][0]["role"] != "hook":
-            raise FormatError(f"{name}: shot duy nhất của format motion phải có role 'hook'")
-    elif fmt["shots"][0]["role"] != "hook" or fmt["shots"][-1]["role"] != "cta":
-        raise FormatError(f"{name}: shot đầu phải là hook, shot cuối phải là cta")
-    for t in fmt.get("hook_types") or []:
-        if t not in HOOK_TYPES:
-            raise FormatError(f"{name}: hook_type '{t}' không hợp lệ")
-    return fmt
-
-
-def _load() -> dict[str, dict[str, Any]]:
-    out: dict[str, dict[str, Any]] = {}
-    for path in sorted(FORMATS_DIR.glob("*.json")):
-        fmt = _validate(json.loads(path.read_text(encoding="utf-8")), path.name)
-        out[fmt["id"]] = fmt
-    if DEFAULT_FORMAT not in out:
-        raise FormatError(f"Thiếu format mặc định {DEFAULT_FORMAT}")
-    return out
-
-
-FORMATS: dict[str, dict[str, Any]] = _load()
-
-
-def total_seconds(fmt: dict[str, Any]) -> int:
-    return sum(int(s["duration"]) for s in fmt["shots"])
-
-
-def summary(fmt: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "id": fmt["id"], "mode": str(fmt.get("mode") or "r2v"),
-        "name_vi": fmt["name_vi"], "desc_vi": fmt["desc_vi"], "best_for_vi": fmt.get("best_for_vi", ""),
-        "scenes": int(fmt["scenes"]), "shots": len(fmt["shots"]), "total_seconds": total_seconds(fmt),
-        "hook_types": list(fmt.get("hook_types") or []),
-        "shot_list": [{"role": s["role"], "scene": int(s.get("scene", 1)), "duration": int(s["duration"]),
-                       "needs_face": bool(s.get("needs_face", True)), "camera": dict(s["camera"]),
-                       "garment_ref": s.get("garment_ref", "front"), "motion": s.get("motion", "gentle")} for s in fmt["shots"]],
-    }
-
-
-def list_formats() -> list[dict[str, Any]]:
-    keys = [k for k in ORDER if k in FORMATS] + [k for k in FORMATS if k not in ORDER]
-    return [summary(FORMATS[k]) for k in keys]
-
-
-def get_format(format_id: str) -> dict[str, Any] | None:
-    return FORMATS.get(format_id)
+def resolve_segment_durations(strategy: dict[str, Any] | None) -> list[int]:
+    """Trả danh sách thời lượng (giây, mỗi đoạn 3–15s) cho từng đoạn video. Mặc định [15]."""
+    st = strategy or {}
+    preset_id = str(st.get("duration_preset") or DEFAULT_DURATION_PRESET)
+    raw = st.get("custom_segments") if preset_id == "custom" else None
+    if not raw:
+        raw = st.get("segment_durations") or (st.get("custom_segments") if preset_id not in PRESETS_BY_ID else None)
+    if isinstance(raw, list) and raw:
+        out: list[int] = []
+        for v in raw[:6]:
+            try:
+                n = int(round(float(v)))
+            except (TypeError, ValueError):
+                continue
+            out.append(max(MIN_DURATION, min(MAX_DURATION, n)))
+        if out:
+            return out
+    preset = PRESETS_BY_ID.get(preset_id)
+    if preset:
+        return list(preset["segments"])
+    return list(DEFAULT_SEGMENT_DURATIONS)
 
 
 def resolve(params: dict[str, Any] | None) -> dict[str, Any]:
-    """Format của chiến dịch theo tham số bước `format`; thiếu/sai thì mặc định."""
-    fmt = get_format(str((params or {}).get("format_id") or ""))
-    return fmt if fmt is not None else FORMATS[DEFAULT_FORMAT]
+    return get_angle((params or {}).get("angle_id"))
+
+
+def list_formats() -> list[dict[str, Any]]:
+    """Trả danh sách góc quảng cáo (tương thích endpoint /api/campaigns/formats)."""
+    return [{**a, "tagline_vi": a.get("best_for_vi") or a["desc_vi"]} for a in AD_ANGLES]
+
+
+def list_presets() -> dict[str, Any]:
+    from . import graph
+
+    dur_list: list[dict[str, Any]] = []
+    for p in DURATION_PRESETS:
+        segs = list(p["segments"])
+        dur_list.append({
+            **p,
+            "desc_vi": p["desc"],
+            "total_seconds": sum(segs),
+            "default": bool(p.get("recommended")),
+            "credit_360p": sum(int(graph.clip_cost_estimate({"duration": d}, "draft") or 0) for d in segs),
+            "credit_720p": sum(int(graph.clip_cost_estimate({"duration": d}, "final") or 0) for d in segs),
+        })
+    return {
+        "angles": list_formats(),
+        "duration_presets": dur_list,
+        "categories": [dict(c) for c in CATEGORIES],
+    }

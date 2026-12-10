@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, Loader2, Save, Trash2, Undo2, UploadCloud } from 'lucide-react'
-import { artifactUrl, setInputFiles, uploadImage } from '../services/campaignApi.ts'
+import { artifactUrl, clearInputFiles, setInputFiles, uploadImage } from '../services/campaignApi.ts'
 import { bundleMembers, describeElement, errorMessage } from '../services/campaignView.ts'
 import type { ArtifactView, BundleMember, CampaignState } from '../types.ts'
 import { useUnsaved } from '../hooks/useUnsaved.ts'
@@ -8,11 +8,12 @@ import { Badge } from './Common.tsx'
 
 interface Props {
   campaignId: string
-  stepKey: 'garment_source' | 'cast'
+  stepKey: 'product_assets' | 'cast'
   title: string
   hint: string
   roles: { value: string; label: string }[]
   maxImages: number
+  allowClear?: boolean
   state: CampaignState
   artifacts: ArtifactView[]
   onChanged: () => Promise<void>
@@ -26,7 +27,7 @@ const sameList = (a: BundleMember[], b: BundleMember[]) =>
 const ACCEPT = 'image/png,image/jpeg,image/webp'
 
 /** Nhập ảnh cho bước input_files: lưới ô ảnh gọn (kéo thả để thêm), vai trò ngay trên ảnh, thanh Lưu chỉ hiện khi có thay đổi. */
-export function ImageInputPanel({ campaignId, stepKey, title, hint, roles, maxImages, state, artifacts, onChanged, onError, onPreview }: Props) {
+export function ImageInputPanel({ campaignId, stepKey, title, hint, roles, maxImages, allowClear = false, state, artifacts, onChanged, onError, onPreview }: Props) {
   const step = state.blocks.flatMap(b => b.steps).find(s => s.key === stepKey)
   const element = step?.elements[0]
   const saved = useMemo(() => {
@@ -93,7 +94,11 @@ export function ImageInputPanel({ campaignId, stepKey, title, hint, roles, maxIm
   const save = async () => {
     setBusy(true)
     try {
-      await setInputFiles(campaignId, stepKey, draft)
+      if (draft.length === 0 && allowClear) {
+        await clearInputFiles(campaignId, stepKey)
+      } else {
+        await setInputFiles(campaignId, stepKey, draft)
+      }
       await onChanged()
     } catch (e) {
       onError(errorMessage(e))
@@ -157,8 +162,8 @@ export function ImageInputPanel({ campaignId, stepKey, title, hint, roles, maxIm
         <div className="cp-savebar" role="status">
           <span className="cp-dirty">Có thay đổi chưa lưu</span>
           <button type="button" className="btn-g cp-small" disabled={busy} onClick={() => setDraft(saved)}><Undo2 size={13} /> Hoàn tác</button>
-          <button type="button" className="btn-p cp-small" onClick={() => void save()} disabled={busy || draft.length === 0}>
-            <Save size={13} /> Lưu ảnh
+          <button type="button" className="btn-p cp-small" onClick={() => void save()} disabled={busy || (!allowClear && draft.length === 0)}>
+            <Save size={13} /> {draft.length === 0 && allowClear ? 'Gỡ ảnh' : 'Lưu ảnh'}
           </button>
         </div>
       ) : saved.length > 0 && (

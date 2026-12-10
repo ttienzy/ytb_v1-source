@@ -144,40 +144,41 @@ def _safe_hook_id(raw_id: Any, idx: int) -> str:
     return cleaned or f"hook_{idx + 1}"
 
 
-def _load_campaign_copy_context(svc: Any, cid: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+def _load_campaign_copy_context(svc: Any, cid: str) -> tuple[dict[str, Any], dict[str, Any]]:
     with svc.session() as s:
         svc._campaign(s, cid)
-        fs_art = svc.store.selected(s, cid, "fact_sheet")
         sc_art = svc.store.selected(s, cid, "script")
-        fact = svc.store.load_json(fs_art) if fs_art is not None else {}
         script = svc.store.load_json(sc_art) if sc_art is not None else {}
-        brief = dict(svc.engine.get_params(s, cid, "brief") or {})
-        return (fact if isinstance(fact, dict) else {}), (brief if isinstance(brief, dict) else {}), (script if isinstance(script, dict) else {})
+        strategy = dict(svc.engine.get_params(s, cid, "strategy") or {})
+        return (strategy if isinstance(strategy, dict) else {}), (script if isinstance(script, dict) else {})
 
 
 def suggest_hook_variants(svc: Any, cid: str) -> dict[str, Any]:
-    """Dùng 1 lượt Gemini gợi ý 3 biến thể Hook 3 giây đầu + CTA chuẩn TikTok Shop (0 credit Flow)."""
+    """Dùng 1 lượt LLM gợi ý 3 biến thể Hook 3 giây đầu + CTA đa ngành (0 credit Flow)."""
     import json as _json
     from .executors import llm
 
-    fact, brief, script = _load_campaign_copy_context(svc, cid)
+    strategy, script = _load_campaign_copy_context(svc, cid)
+    lang = "English" if str(strategy.get("language") or "vi").lower() == "en" else "Vietnamese"
     prompt = (
-        "You are a Vietnam TikTok Shop fashion performance marketer (GMV Max). "
+        "You are a senior short-form performance marketer (TikTok / Reels / Shorts).\n"
         "Suggest 3 distinct opening hooks and short CTAs for 3-second scroll-stopping A/B testing on the SAME already-rendered video clips.\n"
-        f"PRODUCT: {_json.dumps(fact, ensure_ascii=False)}\n"
-        f"BRIEF: {_json.dumps(brief, ensure_ascii=False)}\n"
-        f"CURRENT HOOK/CTA: {_json.dumps({'hook': script.get('hook'), 'cta': script.get('cta')}, ensure_ascii=False)}\n"
+        f"PRODUCT & STRATEGY: {_json.dumps(strategy, ensure_ascii=False)}\n"
+        f"CURRENT HOOK/CTA: {_json.dumps({'hook': script.get('hook'), 'cta': script.get('cta'), 'product_summary': script.get('product_summary')}, ensure_ascii=False)}\n"
         "RULES:\n"
-        "- Language: Vietnamese (spoken, urgent, native TikTok Shop style; no fake 'tôi đã mua' testimonial; respect garment.do_not_say).\n"
-        "- opening_text: 3 to 7 punchy words shown on screen at 0-1.2s.\n"
-        "- cta_text: 3 to 7 punchy words pointing to the orange cart / size check.\n"
-        "- Angles MUST cover: 1) Nỗi đau dáng người (Fit Pain), 2) Kết quả & chất vải (Visual/Texture Proof), 3) Neo giá trị / Phối đồ (Value/Styling).\n"
+        f"- Language: {lang} (spoken, punchy, scroll-stopping, authentic for this exact product category).\n"
+        "- opening_text: 3 to 8 punchy words shown on screen at 0-1.2s.\n"
+        "- cta_text: 3 to 8 punchy words driving click / buy / comment.\n"
+        "- Angles MUST cover 3 distinct psychological hooks tailored to the product:\n"
+        "  1) Nỗi đau / Vấn đề thực tế (Pain Point)\n"
+        "  2) Chứng minh chất lượng / Điểm nổi bật (Product Proof / Benefit)\n"
+        "  3) Ưu đãi / Thôi thúc hành động (Value / Urgency)\n"
         'Return ONLY JSON: {"variants":[{"id":"hook_1","angle":"...","opening_text":"...","cta_text":"..."}]}\n'
     )
     data, _raw, provider = llm.call_llm_json(prompt, retries=1)
     raw_list = data.get("variants") if isinstance(data, dict) else None
     if not isinstance(raw_list, list) or not raw_list:
-        raise ExportError("Gemini không trả về danh sách gợi ý hook hợp lệ.")
+        raise ExportError("AI không trả về danh sách gợi ý hook hợp lệ.")
     variants: list[dict[str, Any]] = []
     for idx, item in enumerate(raw_list[:MAX_HOOK_VARIANTS]):
         if not isinstance(item, dict):

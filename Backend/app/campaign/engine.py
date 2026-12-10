@@ -185,14 +185,42 @@ class Engine:
     def _dep_is_optional(sd: StepDef, dep: str, params: dict[str, Any]) -> bool:
         if dep not in sd.optional_deps:
             return False
+        if sd.key in ("script", "clip") and dep == "cast":
+            # product_only đã bỏ qua cast ở đầu current_parts; tới đây nghĩa là with_cast -> bắt buộc có ảnh nhân vật
+            return False
         if sd.key == "assemble" and dep == "voice":
-            return str(params.get("audio_mode") or "voice_bgm") in ("music_only", "silent")
+            return str(params.get("audio_mode") or "flow_native") in ("flow_native", "music_only", "silent")
         return True
 
     @staticmethod
     def _dep_is_skipped(sd: StepDef, dep: str, params: dict[str, Any]) -> bool:
-        """Phụ thuộc bị bỏ qua hoàn toàn theo cấu hình bước (vd. voice khi audio_mode != voice_bgm)."""
-        return sd.key == "assemble" and dep == "voice" and str(params.get("audio_mode") or "voice_bgm") in ("music_only", "silent")
+        """Phụ thuộc bị bỏ qua hoàn toàn theo cấu hình bước (vd. voice khi không dùng TTS)."""
+        if sd.key == "assemble" and dep == "voice":
+            return str(params.get("audio_mode") or "flow_native") in ("flow_native", "music_only", "silent")
+        return False
+
+    def _resolve_last_frame(self, s: Session, cid: str, clip_art: Artifact) -> tuple[str, str]:
+        """Trả (đường dẫn ảnh frame cuối, artifact_id) của một clip; nếu chưa có sẵn thì tự trích FFmpeg vào cache."""
+        meta = ArtifactStore.meta(clip_art)
+        lf_id = str(meta.get("last_frame_artifact_id") or "").strip()
+        if lf_id:
+            lf_art = s.get(Artifact, lf_id)
+            if lf_art is not None:
+                p = self.store.abs_path(lf_art)
+                if p.is_file():
+                    return str(p), lf_art.id
+        # Dự phòng: trích từ file video clip vào cache (không mất dữ liệu nếu clip từ bản cũ/upload tay)
+        vid_path = self.store.abs_path(clip_art)
+        if not vid_path.is_file():
+            return "", ""
+        cache_path = self.store.campaign_dir(cid) / "cache" / "last_frames" / f"{clip_art.content_hash}.jpg"
+        if not (cache_path.is_file() and cache_path.stat().st_size > 0):
+            try:
+                from .executors.common import extract_last_frame_file
+                extract_last_frame_file(vid_path, cache_path)
+            except Exception:  # noqa: BLE001
+                return "", ""
+        return str(cache_path), ""
 
     # ── vân tay hiện tại ────────────────────────────────────────────────────
     def current_parts(self, s: Session, cid: str, sd: StepDef, element_key: str, tier: str
@@ -212,6 +240,11 @@ class Engine:
 
         targets = self.dep_targets(s, cid, sd, element_key)
         for dep in sd.deps:
+            if dep == "cast" and sd.key in ("script", "clip"):
+                strat = self.get_params(s, cid, "strategy")
+                if str(strat.get("subject_mode") or "product_only") != "with_cast":
+                    refs[dep] = []
+                    continue
             if self._dep_is_skipped(sd, dep, params):
                 refs[dep] = []
                 continue
@@ -310,6 +343,30 @@ class Engine:
                 inputs[dep] = art.content_hash
                 refs[dep] = self._expand(s, art, ref)
 
+        # Bước nối tuần tự (clip seg:2 -> cần video + frame cuối của seg:1)
+        if sd.sequential and sd.map_from and element_key:
+            ordered_keys = self.elements(s, cid, sd) or []
+            if element_key in ordered_keys:
+                idx = ordered_keys.index(element_key)
+                if idx > 0:
+                    prev_key = ordered_keys[idx - 1]
+                    prev_art, why = self._resolve_dep(s, cid, sd, prev_key)
+                    if prev_art is None:
+                        block(f"prev:{sd.key}:{prev_key}", f"Cần tạo xong {prev_key} trước để lấy frame cuối nối tiếp ({why})")
+                    else:
+                        lf_path, lf_id = self._resolve_last_frame(s, cid, prev_art)
+                        inputs[f"prev_clip[{prev_key}]"] = prev_art.content_hash
+                        refs["prev_clip"] = [{
+                            "artifact_id": prev_art.id,
+                            "element_key": prev_key,
+                            "content_hash": prev_art.content_hash,
+                            "kind": prev_art.kind,
+                            "path": str(self.store.abs_path(prev_art)),
+                            "last_frame_path": lf_path,
+                            "last_frame_artifact_id": lf_id,
+                            "meta": ArtifactStore.meta(prev_art),
+                        }]
+
         parts: dict[str, Any] = {
             "step": sd.key,
             "logic": sd.logic,
@@ -319,11 +376,6 @@ class Engine:
         }
         if "_nonce" in params:
             parts["params"]["_nonce"] = params["_nonce"]
-        if sd.key == "clip" and params.get("motion_video_artifact_id"):
-            v_art = s.get(Artifact, str(params["motion_video_artifact_id"]))
-            if v_art is not None and v_art.campaign_id == cid and v_art.kind == "video":
-                inputs["motion_video"] = v_art.content_hash
-                refs["motion_video"] = [ref(v_art)]
         if "prompt" in sd.param_keys:
             pref = params.get("prompt") or ({"template_id": sd.default_template} if sd.default_template else None)
             if pref and pref.get("template_id"):
@@ -426,6 +478,8 @@ class Engine:
 
     def campaign_state(self, s: Session, cid: str, tier: str = "draft") -> dict[str, Any]:
         campaign = s.get(Campaign, cid)
+        strat = self.get_params(s, cid, "strategy")
+        with_cast = str(strat.get("subject_mode") or "product_only") == "with_cast"
         blocks: list[dict[str, Any]] = []
         for number, title in graph.BLOCKS.items():
             steps = []
@@ -439,7 +493,8 @@ class Engine:
                               "gate": sd.gate, "advisory": sd.advisory, "map": bool(sd.map_from),
                               "params": self.get_params(s, cid, sd.key),
                               "elements": [x.to_dict() for x in states]})
-            blocks.append({"block": number, "title": title, "state": self._block_state(steps), "steps": steps})
+            visible_for_state = [st for st in steps if not (st["key"] == "cast" and not with_cast)]
+            blocks.append({"block": number, "title": title, "state": self._block_state(visible_for_state), "steps": steps})
         return {
             "campaign": {"id": campaign.id, "name": campaign.name, "niche": campaign.niche,
                          "platform": campaign.platform, "credit_cap": campaign.credit_cap} if campaign else None,
@@ -465,13 +520,15 @@ class Engine:
         return total
 
     def effective_needed(self, s: Session, cid: str, target: str | None) -> set[str]:
-        """Tập bước cần chạy cho `target`, bỏ qua `scene_plate` khi đang ở Direct Look Mode (chưa có plate nào)."""
-        needed = graph.needed_for(target)
-        if target != "scene_plate" and "scene_plate" in needed:
-            plate_sd = graph.get_step("scene_plate")
-            plate_elems = self.elements(s, cid, plate_sd) or []
-            if not any(self._selected(s, cid, "scene_plate", k) is not None for k in plate_elems):
-                needed.discard("scene_plate")
+        needed = set(graph.needed_for(target))
+        strat = self.get_params(s, cid, "strategy")
+        if str(strat.get("subject_mode") or "product_only") != "with_cast" and target != "cast":
+            needed.discard("cast")
+        if target == "assemble":
+            asm_params = self.get_params(s, cid, "assemble")
+            audio_mode = str(asm_params.get("audio_mode") or strat.get("audio_mode") or "flow_native")
+            if audio_mode == "voice_bgm":
+                needed.add("voice")
         return needed
 
     # ── kế hoạch (dry-run) ──────────────────────────────────────────────────
@@ -513,7 +570,10 @@ class Engine:
                                                blockers=[{"dep": sd.map_from or "", "reason": "chưa có danh sách phần tử"}]))
             else:
                 for e in elems:
-                    step_items.append(self._plan_element(s, cid, sd, e, tier, only_approved, pending))
+                    it = self._plan_element(s, cid, sd, e, tier, only_approved, pending)
+                    step_items.append(it)
+                    if sd.sequential and it.action in ("run", "cached"):
+                        pending[(sd.key, it.element_key)] = "approval" if sd.gate else "run"
             items.extend(step_items)
 
             for it in step_items:
@@ -578,6 +638,11 @@ class Engine:
     def _pending_for(pending: dict[tuple[str, str], str], sd: StepDef, dep: str, element_key: str,
                      mapped: dict[str, str] | None = None) -> str | None:
         """Bước `dep` có đang chờ chạy/duyệt trong kế hoạch không, xét đúng phần tử mà `sd` phụ thuộc."""
+        if dep.startswith("prev:"):
+            bits = dep.split(":", 2)
+            if len(bits) == 3:
+                return pending.get((bits[1], bits[2]))
+            return None
         dd = graph.STEP_BY_KEY.get(dep)
         if dd is None:                                  # blocker không phải bước (prompt, run...)
             return None
@@ -611,14 +676,14 @@ class Engine:
         return it
 
     def _expected_elements(self, s: Session, cid: str, sd: StepDef) -> int:
-        """Số phần tử dự kiến của bước map khi nguồn chưa chạy: số shot của format đã chọn, không thì 3."""
+        """Số phần tử dự kiến của bước map khi nguồn chưa chạy: số đoạn trong strategy, mặc định 1 (15s)."""
         if sd.map_from == "script":
             try:
-                from .formats import resolve
-                return len(resolve(self.get_params(s, cid, "format"))["shots"])
+                from .formats import resolve_segment_durations
+                return len(resolve_segment_durations(self.get_params(s, cid, "strategy")))
             except Exception:  # noqa: BLE001
-                return 3
-        return 3
+                return 1
+        return 1
 
     @staticmethod
     def _scale(it: PlanItem, n: int) -> None:

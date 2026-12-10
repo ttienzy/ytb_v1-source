@@ -35,8 +35,9 @@ CAPTION_SAFE_BOTTOM = 0.83  # đáy khối chữ ở 83% chiều cao: sát đáy
 TRANSITIONS = {"cut": None, "fade": "fade", "slide": "slideleft", "zoom": "zoomin"}
 TRANSITION_SECONDS = 0.3
 EDIT_STYLES = ("shots", "micro")                  # shots: giữ trọn clip đúng thời lượng đã chọn (mặc định); micro: nhiều cú cắt ngắn theo nhịp nhạc
-AUDIO_MODES = ("voice_bgm", "music_only", "silent")
+AUDIO_MODES = ("flow_native", "voice_bgm", "music_only", "silent")
 ENDING_MODES = ("cta_overlay", "loop", "end_card")
+CHAIN_TRIM_HEAD_SECONDS = 0.08                    # cắt nhẹ ~2 frame đầu của đoạn nối tiếp (D2+) để tránh lặp frame giao nhau
 CTA_OVERLAY_SECONDS = 2.2
 OPENING_SECONDS = 1.2        # chữ hook mở màn: xuất hiện ngay giây 0 (hook phải thấy trong 1–3 giây đầu)
 END_CARD_SECONDS = 1.8       # thẻ kết: CTA trên nền tối, dán sau clip cuối
@@ -67,6 +68,16 @@ def audio_seconds(path: Path) -> float:
         return float((proc.stdout or "").strip())
     except ValueError:
         return 0.0
+
+
+def has_audio_stream(path: Path) -> bool:
+    """Kiểm tra file video có rãnh âm thanh gốc (vd. thoại/SFX từ Flow) hay không."""
+    proc = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_type",
+         "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
+    )
+    return "audio" in (proc.stdout or "").lower()
 
 
 def bundled_font() -> Path | None:
@@ -300,7 +311,7 @@ def build_end_card(work: Path, size: tuple[int, int], lines: list[str], has_font
 
 def build_segment(work: Path, index: int, clip: Path, seconds: float, atempo: float, voice: Path | None, caption: str,
                   size: tuple[int, int], has_font: bool, speed: float = 1.0, style: str = "pop", color: str = "white",
-                  extra_vf: list[str] | None = None) -> Path:
+                  extra_vf: list[str] | None = None, keep_clip_audio: bool = False, trim_head: float = 0.0) -> Path:
     out = work / f"seg_{index}.mp4"
     w, h = size
     vf = [f"setpts=PTS/{speed:.4f}"] if speed > 1.001 else []
@@ -308,11 +319,18 @@ def build_segment(work: Path, index: int, clip: Path, seconds: float, atempo: fl
     if has_font:
         vf += caption_filters(work, index, caption, size, style, color)
         vf += list(extra_vf or [])
-    cmd = ["ffmpeg", "-y", "-i", str(clip)]
+    cmd = ["ffmpeg", "-y"]
+    if trim_head > 0.005:
+        cmd += ["-ss", f"{trim_head:.3f}"]
+    cmd += ["-i", str(clip)]
     if voice is not None:
         cmd += ["-i", str(voice)]
         af = f"atempo={atempo:.3f}," if atempo > 1.001 else ""
         cmd += ["-filter_complex", f"[0:v]{','.join(vf)}[v];[1:a]{af}adelay={int(VOICE_LEAD * 1000)}|{int(VOICE_LEAD * 1000)},apad[a]",
+                "-map", "[v]", "-map", "[a]"]
+    elif keep_clip_audio and has_audio_stream(clip):
+        af = f"atempo={min(speed, 2.0):.3f}," if speed > 1.001 else ""
+        cmd += ["-filter_complex", f"[0:v]{','.join(vf)}[v];[0:a]{af}aformat=sample_rates=48000:channel_layouts=stereo,apad[a]",
                 "-map", "[v]", "-map", "[a]"]
     else:
         cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-filter_complex", f"[0:v]{','.join(vf)}[v]", "-map", "[v]", "-map", "1:a"]
@@ -510,12 +528,17 @@ def run_assemble(ctx: ExecContext) -> ExecResult:
 
     bgm = resolve_bgm(ctx.params.get("bgm"))            # kiểm tra nhạc nền TRƯỚC khi ghép: lỗi thì dừng sớm, không tốn công
     volume = bgm_volume(ctx.params)
-    audio_mode = str(ctx.params.get(EXPORT_AUDIO_MODE) or ctx.params.get("audio_mode") or "voice_bgm")
-    audio_mode = audio_mode if audio_mode in AUDIO_MODES else "voice_bgm"
-    if audio_mode in ("music_only", "silent"):
+    raw_audio_mode = ctx.params.get(EXPORT_AUDIO_MODE) or ctx.params.get("audio_mode")
+    if raw_audio_mode in AUDIO_MODES:
+        audio_mode = str(raw_audio_mode)
+    else:
+        audio_mode = "voice_bgm" if voices else "flow_native"
+    keep_clip_audio = audio_mode == "flow_native"
+    if audio_mode in ("flow_native", "music_only", "silent"):
         voices = {}
     if audio_mode == "silent":
         bgm = []
+    chain_trim = _flag(ctx.params, "chain_trim_head", default=True)
     style = str(ctx.params.get("caption_style") or "pop")
     style = style if style in CAPTION_STYLES else "pop"
     color = str(ctx.params.get("caption_color") or "white")
@@ -527,14 +550,18 @@ def run_assemble(ctx: ExecContext) -> ExecResult:
     raw_ending = ctx.params.get(EXPORT_ENDING_MODE) or ctx.params.get("ending_mode")
     if raw_ending in ENDING_MODES:
         ending_mode = str(raw_ending)
-    else:
+    elif "end_card" in ctx.params:
         ending_mode = "end_card" if _flag(ctx.params, "end_card") else "loop"
+    else:
+        ending_mode = "cta_overlay"
     # Chữ hook mở màn (giây 0–1,2) và CTA: hỗ trợ override từ Hook Multiplier (0 credit Flow).
     raw_opening = ctx.params.get(EXPORT_OPENING_TEXT)
     if raw_opening is not None:
         opening = str(raw_opening)
     else:
-        opening = str((script_doc.get("hook") or {}).get("on_screen_text") or (shots[0].get("on_screen_text") if shots else "") or "") if _flag(ctx.params, "opening_text") else ""
+        raw_hook = script_doc.get("hook")
+        hook_text = (raw_hook.get("on_screen_text") if isinstance(raw_hook, dict) else raw_hook) or ""
+        opening = str(hook_text or (shots[0].get("on_screen_text") if shots else "") or "") if _flag(ctx.params, "opening_text") else ""
     raw_cta = ctx.params.get(EXPORT_CTA_TEXT)
     cta_text = str(raw_cta if raw_cta is not None else (ctx.params.get("cta_text") or script_doc.get("cta") or "")).strip()
     end_lines = [cta_text] if (ending_mode == "end_card" and cta_text) else []
@@ -578,22 +605,26 @@ def run_assemble(ctx: ExecContext) -> ExecResult:
                 if ctx.cancelled():
                     raise AssembleError("Đã hủy.")
                 key = shot["key"]
-                clip_path = Path(clips[key]["path"])
+                clip_ref = clips[key]
+                clip_path = Path(clip_ref["path"])
                 clip_seconds = probe(clip_path)["duration"]
+                trim_head = CHAIN_TRIM_HEAD_SECONDS if (i > 0 and chain_trim and clip_seconds > 1.0) else 0.0
+                effective_clip_sec = max(0.5, clip_seconds - trim_head)
                 voice_ref = voices.get(key)
                 voice_path = Path(voice_ref["path"]) if voice_ref else None
-                seconds, atempo = plan_segment(clip_seconds, shot.get("beat_seconds"), audio_seconds(voice_path) if voice_path else 0.0)
-                speed = plan_speed(clip_seconds, seconds)
+                seconds, atempo = plan_segment(effective_clip_sec, shot.get("beat_seconds"), audio_seconds(voice_path) if voice_path else 0.0)
+                speed = plan_speed(effective_clip_sec, seconds)
                 text = str(shot.get("on_screen_text") or "")
                 ctx.report(f"Đang ghép {key} ({i + 1}/{len(shots)})…")
                 seg_extra = (open_vf if i == 0 else []) + label_vf
                 if use_cta_overlay and i == len(shots) - 1:
                     cta_win = (max(0.0, seconds - min(CTA_OVERLAY_SECONDS, seconds)), seconds)
                     seg_extra = seg_extra + cta_overlay_filters(work, cta_text, size, cta_win)
+                has_native = keep_clip_audio and has_audio_stream(clip_path)
                 segments.append(build_segment(work, i, clip_path, seconds, atempo, voice_path, text, size, has_font, speed, style, color,
-                                              seg_extra))
+                                              seg_extra, keep_clip_audio=has_native, trim_head=trim_head))
                 report.append({"shot": key, "seconds": round(seconds, 2), "atempo": round(atempo, 3), "speed": round(speed, 3),
-                               "voice": voice_path is not None, "caption": bool(clean_caption(text) and has_font and style != "none")})
+                               "voice": voice_path is not None or has_native, "caption": bool(clean_caption(text) and has_font and style != "none")})
             ctx.report("Đang nối các đoạn thành video hoàn chỉnh…" if transition == "cut" else "Đang nối các đoạn với chuyển cảnh…")
             final = join_segments(work, segments, transition)
         if end_lines and has_font:

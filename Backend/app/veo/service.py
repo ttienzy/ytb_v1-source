@@ -1794,29 +1794,41 @@ def _download_flow_video(job: dict[str, Any], flow_result: dict[str, Any], name_
     output_path = _VEO_DATA_DIR / f"{job['job_id']}{name_suffix}.mp4"
     part_path = output_path.with_suffix(".mp4.part")
     max_bytes = 250 * 1024 * 1024
-    written = 0
-    try:
-        with requests.get(url, stream=True, timeout=(15, 120)) as response:
-            response.raise_for_status()
-            content_type = response.headers.get("Content-Type", "").lower()
-            if content_type and not (
-                content_type.startswith("video/") or content_type == "application/octet-stream"
-            ):
-                raise ValueError(f"Flow trả Content-Type không phải video: {content_type}")
-            with part_path.open("wb") as output:
-                for chunk in response.iter_content(chunk_size=1024 * 1024):
-                    if not chunk:
-                        continue
-                    written += len(chunk)
-                    if written > max_bytes:
-                        raise ValueError("Video Flow vượt giới hạn tải 250 MB")
-                    output.write(chunk)
-        if written < 1024:
-            raise ValueError("File video Flow rỗng hoặc quá nhỏ")
-        part_path.replace(output_path)
-    except Exception:
-        part_path.unlink(missing_ok=True)
-        raise
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        written = 0
+        try:
+            with requests.get(url, stream=True, timeout=(30, 120)) as response:
+                response.raise_for_status()
+                content_type = response.headers.get("Content-Type", "").lower()
+                if content_type and not (
+                    content_type.startswith("video/") or content_type == "application/octet-stream"
+                ):
+                    raise ValueError(f"Flow trả Content-Type không phải video: {content_type}")
+                with part_path.open("wb") as output:
+                    for chunk in response.iter_content(chunk_size=1024 * 1024):
+                        if not chunk:
+                            continue
+                        written += len(chunk)
+                        if written > max_bytes:
+                            raise ValueError("Video Flow vượt giới hạn tải 250 MB")
+                        output.write(chunk)
+            if written < 1024:
+                raise ValueError("File video Flow rỗng hoặc quá nhỏ")
+            part_path.replace(output_path)
+            last_exc = None
+            break
+        except requests.RequestException as exc:
+            part_path.unlink(missing_ok=True)
+            last_exc = exc
+            if attempt < 2:
+                logger.warning("Retry tải video Flow (%d/3) cho job %s: %s", attempt + 2, job.get("job_id"), exc)
+                time.sleep(2.0 * (attempt + 1))
+        except Exception:
+            part_path.unlink(missing_ok=True)
+            raise
+    if last_exc is not None:
+        raise last_exc
 
     media = _probe_video(output_path)
     media_width = int(media.get("width") or 0)

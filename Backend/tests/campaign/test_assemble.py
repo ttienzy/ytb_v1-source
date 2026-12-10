@@ -352,7 +352,7 @@ def test_opening_hook_end_card_and_ai_label_are_added_when_the_script_has_them(p
     doc["hook"] = {"type": "direct", "on_screen_text": "Hôm nay mặc gì?"}
     doc["cta"] = "Mua ngay tại shop"
     sc.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-    ctx.params = {"edit_style": "shots"}
+    ctx.params = {"edit_style": "shots", "ending_mode": "end_card"}
     res = assemble.run_assemble(ctx)
     out = tmp / "card.mp4"
     out.write_bytes(res.artifacts[0].data)
@@ -364,7 +364,7 @@ def test_opening_hook_end_card_and_ai_label_are_added_when_the_script_has_them(p
     ctx.params = {"edit_style": "shots", "end_card": False, "ai_label": "0", "opening_text": False}
     meta = assemble.run_assemble(ctx).artifacts[0].meta
     assert meta["opening_text"] == "" and meta["end_card"] is False and meta["ai_label"] is False
-    ctx.params = {"edit_style": "micro"}
+    ctx.params = {"edit_style": "micro", "ending_mode": "end_card"}
     res = assemble.run_assemble(ctx)
     out2 = tmp / "card_micro.mp4"
     out2.write_bytes(res.artifacts[0].data)

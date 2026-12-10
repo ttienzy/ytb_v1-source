@@ -17,9 +17,9 @@ interface Props {
 }
 
 const DEFAULT_ANGLES: HookVariantItem[] = [
-  { id: 'hook_1', angle: 'Nỗi đau dáng người', opening_text: 'M55 mặc sao cho tôn dáng?', cta_text: 'Bấm giỏ cam xem đủ size', ending_mode: 'cta_overlay' },
-  { id: 'hook_2', angle: 'Chất vải & Form thật', opening_text: 'Zoom cận chất vải & logo thật', cta_text: 'Xem chi tiết tại giỏ hàng', ending_mode: 'cta_overlay' },
-  { id: 'hook_3', angle: 'Neo giá trị / Phối đồ', opening_text: '1 set mặc gọn 3 dịp mỗi tuần', cta_text: 'Chốt ngay trước khi hết size', ending_mode: 'cta_overlay' },
+  { id: 'hook_1', angle: 'Đánh thẳng nỗi đau', opening_text: 'Đừng vội mua trước khi xem điều này!', cta_text: 'Bấm giỏ hàng xem chi tiết ngay', ending_mode: 'cta_overlay' },
+  { id: 'hook_2', angle: 'Chứng minh chất lượng', opening_text: 'Cận cảnh chi tiết thật từng milimet', cta_text: 'Xem thêm đánh giá ở giỏ hàng', ending_mode: 'cta_overlay' },
+  { id: 'hook_3', angle: 'Ưu đãi & Giá trị', opening_text: 'Ưu đãi hôm nay — đáng tiền từng đồng', cta_text: 'Chốt ngay kẻo lỡ deal hời', ending_mode: 'cta_overlay' },
 ]
 
 /** Xưởng biến thể Hook 0 credit: 1 bộ clip Flow -> đẻ 3-5 bản mở màn & CTA khác nhau để test GMV Max. */
@@ -179,8 +179,9 @@ export function HookMultiplierPanel({
                   disabled={activeRunning}
                   onChange={(e) => updateItem(i, { audio_mode: e.target.value as AudioMode })}
                 >
-                  <option value="voice_bgm">Giọng đọc + Nhạc</option>
-                  <option value="music_only">Chỉ nhạc nền (Lookbook)</option>
+                  <option value="flow_native">Âm thanh gốc từ Flow</option>
+                  <option value="voice_bgm">Giọng đọc TTS + Nhạc</option>
+                  <option value="music_only">Chỉ nhạc nền</option>
                   <option value="silent">Tắt tiếng (Gắn Sound TikTok)</option>
                 </select>
               </label>

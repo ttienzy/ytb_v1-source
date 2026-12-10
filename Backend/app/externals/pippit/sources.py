@@ -170,8 +170,10 @@ def campaign_items() -> list[dict[str, Any]]:
         return out
     for r in rows:
         script = r["script"]
+        raw_hook = script.get("hook")
+        hook_str = (raw_hook.get("on_screen_text") if isinstance(raw_hook, dict) else raw_hook) or ""
         defaults = {
-            "default_title": str(script.get("hook") or "").strip(),
+            "default_title": str(hook_str).strip(),
             "default_caption": str(script.get("caption") or "").strip(),
             "default_hashtags": _tags(script.get("hashtags")),
             "default_cta": str(script.get("cta") or "").strip(),

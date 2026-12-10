@@ -213,12 +213,38 @@ class Runner:
                     break
                 if sd.key not in needed or sd.kind != "compute":
                     continue
+                only = set(elements) if elements is not None and sd.key == target else None
+                pool = self._pools[sd.lane]
+                if sd.sequential and sd.map_from:
+                    with self._scope() as s:
+                        ordered = self.engine.elements(s, ex.campaign_id, sd) or []
+                    for e in ordered:
+                        if ex.cancel.is_set():
+                            break
+                        if only is not None and e not in only:
+                            continue
+                        with self._scope() as s:
+                            todo_one = self._collect(s, ex.campaign_id, sd, tier, only_approved, {e})
+                        if not todo_one:
+                            continue
+                        fut = pool.submit(self._run_one, ex, ex.campaign_id, sd.key, e, tier)
+                        wait([fut])
+                        exc = fut.exception()
+                        if exc:
+                            logger.error("Run %s[%s] lỗi ngoài dự kiến: %s", sd.key, e, exc)
+                            break
+                        # Dừng chuỗi ngay nếu đoạn hiện tại lỗi hoặc chưa rõ kết quả để không đốt credit đoạn sau.
+                        with self._scope() as s:
+                            st_after = self.engine.state_of(s, ex.campaign_id, sd, e, tier)
+                            last_state = (st_after.last_run or {}).get("state")
+                            if last_state in ("error", "unknown", "cancelled") or not st_after.selected_artifact_id:
+                                break
+                    continue
+
                 with self._scope() as s:
-                    only = set(elements) if elements is not None and sd.key == target else None
                     todo = self._collect(s, ex.campaign_id, sd, tier, only_approved, only)
                 if not todo:
                     continue
-                pool = self._pools[sd.lane]
                 futures: list[Future] = [pool.submit(self._run_one, ex, ex.campaign_id, sd.key, e, tier) for e in todo]
                 wait(futures)
                 for f in futures:
@@ -368,6 +394,17 @@ class Runner:
                 art = self.engine.store.add_artifact(s, data=spec.data or b"", ext=spec.ext, **kw)
             created.append(art)
         chosen = created[min(max(result.primary, 0), len(created) - 1)]
+        # Nếu executor trả kèm ảnh frame cuối (role=last_frame), gắn ID vào meta của video chính để đoạn sau nối khung.
+        if chosen.kind == "video" and len(created) > 1:
+            import json as _json
+            for art in created:
+                if art.id != chosen.id and art.kind == "image":
+                    am = ArtifactStore.meta(art)
+                    if am.get("role") == "last_frame":
+                        cm = ArtifactStore.meta(chosen)
+                        cm["last_frame_artifact_id"] = art.id
+                        chosen.meta_json = _json.dumps(cm, ensure_ascii=False)
+                        break
         self.engine.store.select(s, cid, sd.key, element_key, chosen.id)
         # Duyệt bản nháp rồi chạy final: bản final kế thừa quyết định đã duyệt của phần tử đó.
         if sd.gate and sd.uses_tier and tier == "final":

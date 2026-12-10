@@ -1,7 +1,7 @@
 """Thư viện prompt: mẫu mặc định hệ thống (file, chỉ đọc) + mẫu của người dùng (DB, có phiên bản).
 
-docs/PLAN_ai_workflow_campaign.md §3.6. Cú pháp mẫu:
-  {{biến}}                 thay bằng giá trị (hỗ trợ khóa chấm: {{garment.summary}})
+Cú pháp mẫu:
+  {{biến}}                 thay bằng giá trị (hỗ trợ khóa chấm: {{product.name}})
   {{#biến}} ... {{/biến}}  chỉ hiện khi biến có giá trị (không rỗng)
 """
 from __future__ import annotations
@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -20,51 +20,58 @@ from .fingerprint import sha
 from .models import PromptTemplate, new_id
 
 DEFAULTS_DIR = Path(__file__).resolve().parent / "prompt_defaults"
-MAX_REFS = 3  # ràng buộc Flow/ChatGPT: tối đa 3 ảnh tham chiếu mỗi lần
+MAX_REFS = 3  # ràng buộc Flow Omni 1.2 Ingredients: tối đa 3 ảnh tham chiếu mỗi lượt
 
-# Mẫu hệ thống: metadata ở đây, nội dung ở file. Tăng "version" khi đổi nội dung file.
 _IDENTITY_OUTFIT = [
     {"role": "identity", "label": "Image 1", "desc": "Ảnh nhân vật (mặt, tóc, màu da)"},
-    {"role": "outfit", "label": "Image 2", "desc": "Ảnh trang phục (loại áo, màu, logo, form, chất liệu)"},
+    {"role": "outfit", "label": "Image 2", "desc": "Ảnh trang phục"},
 ]
+
 SYSTEM_TEMPLATES: dict[str, dict[str, Any]] = {
-    # Dùng bởi node "Tạo Ảnh Nhân Vật Mới" của Motion Control (app/workflow/motion_character.py) và là biến thể cổ điển của cast sheet.
-    "system:look_sheet": {"kind": "look_sheet", "name": "Look sheet: nhân vật + trang phục", "version": 1, "file": "look_sheet.txt",
-                          "ref_slots": list(_IDENTITY_OUTFIT)},
-    "system:cast_sheet": {"kind": "cast_sheet", "name": "Cast sheet 3×2: mặt 3 góc + trang phục 3 góc, nền trơn", "version": 1,
-                          "file": "cast_sheet.txt", "ref_slots": list(_IDENTITY_OUTFIT)},
-    "system:cast_sheet_classic": {"kind": "cast_sheet", "name": "Cast sheet cổ điển: chân dung + turnaround không đầu, nền trơn", "version": 1,
-                                  "file": "cast_sheet_classic.txt", "ref_slots": list(_IDENTITY_OUTFIT)},
-    # v3: bỏ phong cách áo (style.dont/lighting nói về "logo áo", "redraw/alter") khỏi ảnh bối cảnh: ChatGPT hiểu nhầm
-    # thành SỬA ẢNH và trả lời bằng chữ thay vì tạo ảnh (6/6 lần chạy thật thất bại, thử lại prompt cũ trên tài khoản Plus 2/2 vẫn lỗi; prompt mới 2/2 thành công, 2026-11-14).
-    "system:scene_plate": {"kind": "scene_plate", "name": "Ảnh bối cảnh không người", "version": 3, "file": "scene_plate.txt", "ref_slots": []},
-    "system:scene_anchor": {
-        "kind": "scene_anchor", "name": "Khung chốt cảnh: người trong bối cảnh", "version": 1, "file": "scene_anchor.txt",
-        "ref_slots": [{"role": "sheet", "label": "Image 1"}, {"role": "photo", "label": "Image 2"}, {"role": "plate", "label": "Image 3"}],
+    # Giữ lại vì node "Tạo Ảnh Nhân Vật Mới" của Canvas AI (app/workflow/motion_character.py) đang dùng.
+    "system:look_sheet": {
+        "kind": "look_sheet",
+        "name": "Look sheet: nhân vật + trang phục",
+        "version": 1,
+        "file": "look_sheet.txt",
+        "ref_slots": list(_IDENTITY_OUTFIT),
     },
-    "system:scene_anchor_direct": {
-        "kind": "scene_anchor", "name": "Khung chốt cảnh nhanh (không cần ảnh nền riêng)", "version": 1, "file": "scene_anchor_direct.txt",
-        "ref_slots": [{"role": "sheet", "label": "Image 1"}, {"role": "photo", "label": "Image 2"}],
+    # Chiến dịch AI v4 — đa ngành, Flow Omni 1.2 (mặc định 15s + nối frame cuối tuần tự)
+    "system:product_analyze": {
+        "kind": "product_analyze",
+        "name": "Phân tích sản phẩm & gợi ý USP đa ngành",
+        "version": 1,
+        "file": "product_analyze.txt",
+        "ref_slots": [],
     },
-    "system:script_v3": {"kind": "script", "name": "Kịch bản theo format: beat, lời thoại, chữ, caption (một lượt)", "version": 1,
-                         "file": "script_v3.txt", "ref_slots": []},
-    "system:clip_v3": {
-        "kind": "clip", "name": "Clip Ingredients v3: cast sheet + ảnh áo + khung chốt cảnh, prompt theo công thức Google", "version": 1,
-        "file": "clip_v3.txt",
-        "ref_slots": [{"role": "sheet", "label": "Ảnh 1"}, {"role": "photo", "label": "Ảnh 2"}, {"role": "anchor", "label": "Ảnh 3"}],
+    "system:script_v4": {
+        "kind": "script",
+        "name": "Kịch bản quảng cáo đa ngành theo đoạn (3–15s / đoạn)",
+        "version": 1,
+        "file": "script_v4.txt",
+        "ref_slots": [],
     },
-    "system:brief_suggest": {"kind": "brief_suggest", "name": "Gợi ý brief từ ảnh áo", "version": 1, "file": "brief_suggest.txt", "ref_slots": []},
-    "system:scene_suggest": {"kind": "scene_suggest", "name": "Gợi ý cảnh và phong cách theo format", "version": 1, "file": "scene_suggest.txt",
-                             "ref_slots": []},
-    "system:fact_sheet": {"kind": "fact_sheet", "name": "Hồ sơ áo: Gemini trích từ ảnh thật", "version": 1, "file": "fact_sheet.txt", "ref_slots": []},
+    "system:clip_v4": {
+        "kind": "clip",
+        "name": "Prompt Video Flow Omni 1.2 (Sản phẩm thuần hoặc Có nhân vật + Nối khung)",
+        "version": 1,
+        "file": "clip_v4.txt",
+        "ref_slots": [],
+    },
 }
 
-
-# Mẫu đã bỏ (v2.x) mà chiến dịch cũ có thể còn lưu trong tham số: trỏ về mẫu v3 gần nghĩa nhất.
+# Mẫu cũ (v2/v3) mà chiến dịch cũ có thể còn lưu trong tham số -> ánh xạ sang v4.
 RETIRED_SYSTEM_TEMPLATES = {
-    "system:clip_video": "system:clip_v3", "system:clip_ingredients": "system:clip_v3",
-    "system:shot_plan": "system:script_v3", "system:script": "system:script_v3", "system:angle": "system:script_v3", "system:hook": "system:script_v3",
-    "system:anchor_frame": "system:scene_anchor", "system:style_suggest": "system:scene_suggest",
+    "system:clip_video": "system:clip_v4",
+    "system:clip_ingredients": "system:clip_v4",
+    "system:clip_v3": "system:clip_v4",
+    "system:shot_plan": "system:script_v4",
+    "system:script": "system:script_v4",
+    "system:script_v3": "system:script_v4",
+    "system:angle": "system:script_v4",
+    "system:hook": "system:script_v4",
+    "system:fact_sheet": "system:product_analyze",
+    "system:brief_suggest": "system:product_analyze",
 }
 
 
@@ -103,13 +110,6 @@ class Template:
 _MISSING = object()
 _SECTION = re.compile(r"\{\{#([\w.]+)\}\}(.*?)\{\{/\1\}\}(\n?)", re.S)
 _VAR = re.compile(r"\{\{\s*([\w.]+)\s*\}\}")
-_TESTIMONIAL = re.compile(
-    r"(tôi|mình|em)\s+đã\s+(mua|dùng|mặc)|\bI\s+(bought|tried|have been using|'ve been using|wore)\b", re.I
-)
-
-
-def has_fake_testimonial(text: str) -> bool:
-    return bool(_TESTIMONIAL.search(text or ""))
 
 
 def _lookup(variables: dict[str, Any], dotted: str) -> Any:
@@ -137,7 +137,7 @@ def render_body(body: str, variables: dict[str, Any]) -> tuple[str, list[str]]:
     def section(m: re.Match[str]) -> str:
         value = _lookup(variables, m.group(1))
         if value is _MISSING or not _text(value).strip():
-            return ""                       # mục rỗng: bỏ luôn cả dòng (không để lại dòng trống)
+            return ""
         return m.group(2) + m.group(3)
 
     def var(m: re.Match[str]) -> str:
@@ -154,17 +154,15 @@ def render_body(body: str, variables: dict[str, Any]) -> tuple[str, list[str]]:
 
 
 def lint(text: str, ref_slots: tuple[dict[str, Any], ...], ref_count: int, missing: list[str]) -> list[dict[str, str]]:
-    """Cảnh báo mềm, không chặn."""
+    """Cảnh báo kỹ thuật mềm, không cản trở sáng tạo quảng cáo."""
     out: list[dict[str, str]] = []
     if missing:
         out.append({"code": "missing_variables", "message": "Thiếu biến: " + ", ".join(missing)})
     if ref_count > MAX_REFS:
-        out.append({"code": "too_many_refs", "message": f"Tối đa {MAX_REFS} ảnh tham chiếu mỗi lần (đang có {ref_count})."})
+        out.append({"code": "too_many_refs", "message": f"Flow chỉ nhận tối đa {MAX_REFS} ảnh tham chiếu mỗi đoạn (đang có {ref_count})."})
     if ref_slots and ref_count != len(ref_slots):
         out.append({"code": "ref_count_mismatch",
                     "message": f"Mẫu khai báo {len(ref_slots)} ảnh tham chiếu nhưng đang có {ref_count}."})
-    if _TESTIMONIAL.search(text):
-        out.append({"code": "fake_testimonial", "message": "Prompt có lời chứng ngôi thứ nhất kiểu 'tôi đã mua/dùng' (rủi ro đánh giá giả)."})
     return out
 
 
@@ -185,7 +183,6 @@ class PromptLibrary:
         finally:
             s.close()
 
-    # hệ thống
     @staticmethod
     def _system(template_id: str) -> Template | None:
         template_id = RETIRED_SYSTEM_TEMPLATES.get(template_id, template_id)
@@ -238,7 +235,6 @@ class PromptLibrary:
 
     def create(self, *, kind: str, name: str, body: str | None = None, ref_slots: list[dict[str, Any]] | None = None,
                base_id: str = "") -> Template:
-        """Tạo mẫu của người dùng. Có base_id mà thiếu body/ref_slots -> sao chép từ mẫu gốc (nhân bản)."""
         if base_id:
             base = self.get(base_id)
             if base is None:
@@ -258,7 +254,6 @@ class PromptLibrary:
 
     def update(self, template_id: str, *, name: str | None = None, body: str | None = None,
                ref_slots: list[dict[str, Any]] | None = None) -> Template:
-        """Mỗi lần sửa tạo phiên bản mới; phiên bản cũ giữ nguyên."""
         if template_id.startswith("system:"):
             raise PromptError("Mẫu hệ thống chỉ đọc. Hãy nhân bản rồi sửa bản của bạn.")
         cur = self.get(template_id)
@@ -288,7 +283,6 @@ class PromptLibrary:
 
     def render(self, template_id: str, *, version: int | None = None, variables: dict[str, Any] | None = None,
                changes: str = "", ref_paths: list[str] | None = None) -> dict[str, Any]:
-        """Prompt cuối cùng + thứ tự ảnh tham chiếu + cảnh báo (dùng cho xem trước và cho executor)."""
         t = self.get(template_id, version)
         if t is None:
             raise PromptError(f"Không tìm thấy mẫu prompt: {template_id}" + (f" v{version}" if version else ""))
@@ -305,7 +299,6 @@ class PromptLibrary:
         ]
         return {
             "prompt": text, "ref_order": ref_order, "missing_variables": missing,
-            # Xem trước khi chưa gắn ảnh (ref_paths=None) thì không so số ảnh, tránh cảnh báo thừa.
             "warnings": lint(text, t.ref_slots, len(refs) if ref_paths is not None else len(t.ref_slots), missing),
             "template": {"template_id": t.template_id, "version": t.version, "name": t.name,
                          "body_hash": t.body_hash, "read_only": t.read_only},

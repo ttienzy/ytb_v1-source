@@ -1,8 +1,7 @@
-"""Executor `script` (Khối 3): MỘT lượt LLM điền nội dung vào khung format: hook, beat từng shot, lời thoại, chữ, caption.
+"""Executor `script` (Chiến dịch AI v4) + helper `analyze_product` đa ngành.
 
-Khung (số shot, vai, cảnh, thời lượng, máy quay, số beat) do format + code quyết (`skeleton`); LLM chỉ viết nội dung.
-Chuẩn hóa chạy cả sau LLM lẫn sau khi người dùng sửa tay, nên mọi luật (trần chuyển động theo rủi ro áo, âm tiết/giây,
-lời chứng giả, điều "không được nói") luôn áp dụng. 0 credit Flow.
+1 lượt LLM nhìn trực tiếp ảnh sản phẩm thật -> viết kịch bản theo đoạn (mặc định 1 đoạn 15s, hoặc nhiều đoạn nối khung
+tuần tự khi user chọn > 15s) kèm caption, hashtag và CTA. Không áp luật thời trang hay cảnh báo cản sáng tạo.
 """
 from __future__ import annotations
 
@@ -12,198 +11,315 @@ from .. import formats
 from ..prompts import PromptLibrary
 from ..runner import ArtifactSpec, ExecContext, ExecResult
 from . import common, llm
-from .common import MOTION_RANK, s
+from .common import s
 
-DEFAULT_TEMPLATE = "system:script_v3"
+DEFAULT_TEMPLATE = "system:script_v4"
+ANALYZE_TEMPLATE = "system:product_analyze"
 MIN_DURATION, MAX_DURATION = formats.MIN_DURATION, formats.MAX_DURATION
-CAMERA_KEYS = ("angle", "lens", "move")
-DEFAULT_BRIEF = {"language": "vi", "audience": "", "occasion": "", "price": "", "promo": "", "platform": "tiktok"}
+MAX_SEGMENTS = 6
+
+CATEGORY_LABELS = {c["id"]: c["label"] for c in formats.CATEGORIES}
+
+SUBJECT_INSTRUCTIONS = {
+    "product_only": (
+        "PRODUCT-ONLY / NO HUMAN FACE: Do NOT show any human face or portrait anywhere in the video. "
+        "Showcase every facet of the product using macro close-ups, smooth orbit/pan reveals, lighting reflections, "
+        "and natural hands demonstrating the product (neck-down or hands-only) in a real setting."
+    ),
+    "with_cast": (
+        "WITH CHARACTER: Feature the provided KOC/character naturally holding, demonstrating, and presenting the real product "
+        "with warm authentic expressions."
+    ),
+}
+
+AUDIO_INSTRUCTIONS = {
+    "flow_native": (
+        "FLOW NATIVE AUDIO & DIALOGUE: Google Flow will generate realistic ambient sound, product SFX, and natural spoken narration/dialogue "
+        "in the target language matching the voiceover script."
+    ),
+    "voice_bgm": (
+        "EXTERNAL VIETNAMESE TTS VOICEOVER: Keep video visuals clean without mouth-sync requirement; voiceover will be overlaid by local TTS + BGM."
+    ),
+    "music_only": (
+        "MUSIC-ONLY / LOOKBOOK: Visually expressive pacing designed to work with background music and punchy on-screen text (voiceover optional)."
+    ),
+    "silent": (
+        "SILENT / TRENDING SOUND: Visual-first storytelling that communicates clearly without audio so a trending TikTok sound can be added on publish."
+    ),
+}
 
 
 class ScriptError(ValueError):
     pass
 
 
-def beats_for(duration: int) -> int:
-    """Số beat vừa với thời lượng: mỗi beat cần khoảng 2,5–4 giây để đọc được."""
-    return 2 if duration <= 5 else 3 if duration <= 10 else 4
-
-
 def _int(v: Any, default: int, lo: int, hi: int) -> int:
     try:
-        n = int(float(v))
+        n = int(round(float(v)))
     except (TypeError, ValueError):
         n = default
     return max(lo, min(hi, n))
 
 
-def _brief(inputs: dict[str, Any]) -> dict[str, Any]:
-    return {**DEFAULT_BRIEF, **{k: v for k, v in common.load_input(inputs, "brief").items() if v not in (None, "")}}
+def _list_text(v: Any) -> list[str]:
+    if isinstance(v, str):
+        return [x.strip() for x in v.splitlines() if x.strip()]
+    if isinstance(v, list):
+        return [s(x) for x in v if s(x)]
+    return []
 
 
-def scenes_of(inputs: dict[str, Any]) -> list[dict[str, Any]]:
-    """Danh sách cảnh có khóa; chưa nhập cảnh nào thì một cảnh mặc định để kịch bản vẫn viết được."""
-    raw = common.load_input(inputs, "scene_set").get("items")
-    out = []
-    for i, item in enumerate(raw if isinstance(raw, list) else []):
-        if isinstance(item, dict):
-            out.append({**item, "key": s(item.get("key")) or f"scene:{i + 1}"})
-    return out
+def analyze_product(
+    prompts: PromptLibrary,
+    image_paths: list[str],
+    existing: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """1 lượt Gemini đọc ảnh sản phẩm bất kỳ -> trả về tên SP, ngành hàng, USP, nỗi đau khách, đối tượng."""
+    if not image_paths:
+        raise ScriptError("Chưa có ảnh sản phẩm để AI phân tích.")
+    rendered = prompts.render(ANALYZE_TEMPLATE, variables={}, ref_paths=image_paths)
+    data, _raw, provider = llm.call_llm_json(rendered["prompt"], image_paths, retries=1)
+    if not isinstance(data, dict):
+        raise ScriptError("AI không trả về dữ liệu phân tích sản phẩm hợp lệ.")
+    cat = s(data.get("category")).lower()
+    if cat not in CATEGORY_LABELS:
+        cat = "general"
+    usp_list = _list_text(data.get("usp"))[:5]
+    pain_list = _list_text(data.get("pain_points"))[:4]
+    suggestion = {
+        "product_name": s(data.get("product_name")),
+        "category": cat,
+        "visual_summary": s(data.get("visual_summary")),
+        "visual_summary_vi": s(data.get("visual_summary_vi")),
+        "usp": "\n".join(usp_list),
+        "pain_points": "\n".join(pain_list),
+        "audience": s(data.get("audience")),
+        "price": s(data.get("price")),
+        "promo": s(data.get("promo")),
+    }
+    return {
+        **suggestion,
+        "usp_list": usp_list,
+        "pain_points_list": pain_list,
+        "suggestion": suggestion,
+        "provider": provider,
+    }
 
 
-def motion_limit(garment: dict[str, Any]) -> str:
-    limit = (garment.get("risk") or {}).get("motion_limit") or "free"
-    return limit if limit in MOTION_RANK else "free"
-
-
-def cap_motion(want: str, limit: str) -> str:
-    return common.MOTION_BY_RANK[min(MOTION_RANK.get(want, 2), MOTION_RANK.get(limit, 2))]
-
-
-def skeleton(fmt: dict[str, Any], scenes: list[dict[str, Any]], garment: dict[str, Any]) -> list[dict[str, Any]]:
-    """Khung shot từ format: số shot, vai, cảnh (ánh xạ thứ tự; thiếu cảnh thì dùng cảnh 1), thời lượng, máy quay, số beat."""
-    limit = motion_limit(garment)
-    keys = [sc["key"] for sc in scenes] or ["scene:1"]
-    out = []
-    for i, shot in enumerate(fmt["shots"], start=1):
-        idx = int(shot.get("scene", 1)) - 1
-        duration = _int(shot.get("duration"), 5, MIN_DURATION, MAX_DURATION)
-        out.append({
-            "key": f"shot:{i}", "role": shot["role"], "scene": keys[idx] if idx < len(keys) else keys[0], "duration": duration,
-            "camera": {k: s(shot["camera"].get(k)) for k in CAMERA_KEYS}, "needs_face": bool(shot.get("needs_face", True)),
-            "garment_ref": shot.get("garment_ref", "front"), "motion": cap_motion(shot.get("motion", "gentle"), limit),
-            "beats_n": beats_for(duration), "beat_hint": s(shot.get("beat_hint")), "max_syllables": common.max_syllables(duration),
-        })
-    return out
-
-
-def shot_lines(skel: list[dict[str, Any]], scenes: list[dict[str, Any]]) -> str:
-    names = {sc["key"]: s(sc.get("name")) or s(sc.get("place")) for sc in scenes}
-    lines = []
-    for sh in skel:
-        cam = sh["camera"]
-        lines.append(f"- {sh['key']} | role: {sh['role']} | scene: {sh['scene']} ({names.get(sh['scene'], 'the one scene')}) | {sh['duration']} s | "
-                     f"EXACTLY {sh['beats_n']} beats | {'face visible' if sh['needs_face'] else 'NO FACE in frame'} | "
-                     f"camera: {cam['angle']}, {cam['lens']}, {cam['move']} | motion: {sh['motion']} | voiceover max {sh['max_syllables']} syllables | "
-                     f"idea: {sh['beat_hint']}")
+def _segment_lines(durations: list[int]) -> str:
+    lines: list[str] = []
+    cursor = 0
+    total = sum(durations)
+    for idx, dur in enumerate(durations, start=1):
+        start_s, end_s = cursor, cursor + dur
+        cursor = end_s
+        if len(durations) == 1:
+            role_note = (
+                f"Single complete ad ({dur}s): cover hook [0-3s], full multi-angle product showcase & close-up details, "
+                f"real usage demo, and clean closing frame for CTA."
+            )
+        elif idx == 1:
+            role_note = (
+                f"Opening segment ({start_s}-{end_s}s of {total}s): scroll-stopping hook + introduce the product clearly; "
+                f"end on a stable composed beat so Segment 2 can seamlessly continue from its exact last frame."
+            )
+        elif idx == len(durations):
+            role_note = (
+                f"Closing segment ({start_s}-{end_s}s of {total}s): CONTINUE SEAMLESSLY from Segment {idx - 1}'s exact last frame -> "
+                f"highlight remaining product details/benefits -> clean hero ending ready for CTA."
+            )
+        else:
+            role_note = (
+                f"Middle segment ({start_s}-{end_s}s of {total}s): CONTINUE SEAMLESSLY from Segment {idx - 1}'s exact last frame -> "
+                f"deep-dive into another facet/detail/usage of the product; end cleanly for Segment {idx + 1}."
+            )
+        lines.append(
+            f"- seg:{idx} | {dur}s ({start_s}-{end_s}s) | max ~{common.max_syllables(dur)} syllables | {role_note}"
+        )
     return "\n".join(lines)
 
 
-def build_request(prompts: PromptLibrary, params: dict[str, Any], inputs: dict[str, Any], note: str = "") -> dict[str, Any]:
-    garment = common.garment_of(inputs)
-    if not garment:
-        raise ScriptError("Chưa có hồ sơ áo.")
-    fmt = formats.resolve(common.load_input(inputs, "format"))
-    scenes = scenes_of(inputs)
-    skel = skeleton(fmt, scenes, garment)
+def build_request(
+    prompts: PromptLibrary,
+    params: dict[str, Any],
+    inputs: dict[str, list[dict[str, Any]]],
+    note: str = "",
+) -> dict[str, Any]:
+    photos = common.product_photos(inputs)
+    if not photos:
+        raise ScriptError("Chưa có ảnh sản phẩm. Hãy tải ít nhất 1 ảnh sản phẩm ở Bước 1.")
+
+    strategy = common.load_input(inputs, "strategy")
+    angle = formats.get_angle(strategy.get("angle_id"))
+    durations = formats.resolve_segment_durations(strategy)
+    subject_mode = s(strategy.get("subject_mode")) or "product_only"
+    if subject_mode not in formats.SUBJECT_MODES:
+        subject_mode = "product_only"
+    audio_mode = s(strategy.get("audio_mode")) or "flow_native"
+    if audio_mode not in formats.AUDIO_MODES:
+        audio_mode = "flow_native"
+    language = "English" if s(strategy.get("language")).lower() == "en" else "Vietnamese"
+
+    usp_list = _list_text(strategy.get("usp"))
+    pain_list = _list_text(strategy.get("pain_points"))
+    price = s(strategy.get("price"))
+    promo = s(strategy.get("promo"))
+    price_promo = " | ".join(x for x in (f"Price: {price}" if price else "", f"Promo: {promo}" if promo else "") if x) or "(none — do NOT invent price or discount)"
+    avail_roles = sorted({s(p.get("role")) or "main" for p in photos})
+
     template_id, version = common.template_pref(params, DEFAULT_TEMPLATE)
     variables = {
-        "garment": {k: v for k, v in garment.items() if k != "risk"} | {"risk": garment.get("risk", {})},
-        "brief": _brief(inputs), "format": {"name_vi": fmt["name_vi"], "desc_vi": fmt["desc_vi"]},
-        "scenes": [{"key": sc["key"], "name": s(sc.get("name")), "place": s(sc.get("place")), "action": s(sc.get("action"))} for sc in scenes]
-                  or [{"key": "scene:1", "name": "one scene", "place": "a simple real location", "action": ""}],
-        "shot_lines": shot_lines(skel, scenes), "hook_types": ", ".join(fmt.get("hook_types") or list(formats.HOOK_TYPES)),
-        "presentation": common.presentation_of(inputs),
+        "product_name": s(strategy.get("product_name")) or "the real product shown in the attached photos",
+        "category_label": CATEGORY_LABELS.get(s(strategy.get("category")), "Tổng hợp"),
+        "visual_summary": s(strategy.get("visual_summary")) or "See attached real product photos for exact appearance",
+        "usp": "; ".join(usp_list) if usp_list else "Infer strongest visible benefits directly from the product photos",
+        "pain_points": "; ".join(pain_list) if pain_list else "Everyday customer frustrations solved by this product",
+        "audience": s(strategy.get("audience")) or "General Vietnamese online shoppers",
+        "price_promo": price_promo,
+        "angle_name": angle["name_vi"],
+        "angle_guidance": angle["guidance"],
+        "subject_instruction": SUBJECT_INSTRUCTIONS[subject_mode],
+        "audio_instruction": AUDIO_INSTRUCTIONS[audio_mode],
+        "language": language,
+        "custom_notes": s(strategy.get("custom_notes")),
+        "segment_lines": _segment_lines(durations),
+        "available_roles": ", ".join(avail_roles),
     }
-    rendered = prompts.render(template_id, version=version, variables=variables, changes=common.changes_with_note(params, note))
+
+    # Gửi tối đa 3 ảnh sản phẩm (+ ảnh nhân vật nếu bật) cho LLM nhìn trực tiếp
+    image_paths = [p["path"] for p in photos[:3]]
+    if subject_mode == "with_cast":
+        cast_ref = common.identity_photo(inputs)
+        if cast_ref and cast_ref.get("path"):
+            image_paths.append(cast_ref["path"])
+
+    rendered = prompts.render(
+        template_id, version=version, variables=variables, changes=common.changes_with_note(params, note)
+    )
     rendered["ref_order"] = []
-    rendered["warnings"] = [w for w in rendered["warnings"] if w["code"] not in ("ref_count_mismatch", "too_many_refs", "missing_variables")]
-    sheets = inputs.get("cast_sheet") or []
-    if sheets and sheets[0].get("path"):
-        rendered["_image_paths"] = [sheets[0]["path"]]          # đạo diễn nhìn thấy người mẫu và áo thật đã duyệt
-    rendered["format_id"] = fmt["id"]
-    rendered["skeleton"] = skel
+    rendered["warnings"] = [
+        w for w in rendered["warnings"] if w["code"] not in ("ref_count_mismatch", "too_many_refs", "missing_variables")
+    ]
+    rendered["_image_paths"] = image_paths
+    rendered["angle_id"] = angle["id"]
+    rendered["segment_durations"] = durations
+    rendered["durations"] = durations
+    rendered["total_seconds"] = sum(durations)
     return rendered
 
 
-def _beats(raw: Any) -> list[str]:
-    if isinstance(raw, str):
-        raw = [raw]
-    out = []
-    for b in raw if isinstance(raw, list) else []:
-        text = s(b.get("action") if isinstance(b, dict) else b)
-        if text:
-            out.append(text)
-    return out
-
-
 def normalize_script(content: dict[str, Any], inputs: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
-    """Gộp nội dung LLM/người dùng vào khung format; code chốt số shot, thời lượng, số beat, chuyển động và luật lời thoại."""
-    garment = common.garment_of(inputs)
-    fmt = formats.resolve(common.load_input(inputs, "format"))
-    scenes = scenes_of(inputs)
-    scene_keys = {sc["key"] for sc in scenes} or {"scene:1"}
-    limit = motion_limit(garment)
-    skel = skeleton(fmt, scenes, garment)
+    """Chuẩn hóa kịch bản v4 sau LLM hoặc sau khi người dùng tự thêm/xóa/sửa đoạn."""
+    strategy = common.load_input(inputs, "strategy")
+    angle = formats.get_angle(strategy.get("angle_id"))
+    planned_durations = formats.resolve_segment_durations(strategy)
+    language = "en" if s(strategy.get("language")).lower() == "en" else "vi"
+
     raw_items = [it for it in (content.get("items") or []) if isinstance(it, dict)]
-    by_key = {s(it.get("key")): it for it in raw_items}
-    language = s(_brief(inputs).get("language")) or "vi"
-    warnings: list[dict[str, str]] = []
+    if not raw_items:
+        # Khung tối thiểu từ kế hoạch thời lượng
+        raw_items = [{"key": f"seg:{i + 1}", "duration": d} for i, d in enumerate(planned_durations)]
+
     items: list[dict[str, Any]] = []
-    for i, sk in enumerate(skel):
-        it = by_key.get(sk["key"]) or (raw_items[i] if i < len(raw_items) and not s(raw_items[i].get("key")) else {})
-        duration = _int(it.get("duration"), sk["duration"], MIN_DURATION, MAX_DURATION)
-        cam_in = it.get("camera") if isinstance(it.get("camera"), dict) else {}
-        camera = {k: s(cam_in.get(k)) or sk["camera"][k] for k in CAMERA_KEYS}
-        scene = s(it.get("scene")) if s(it.get("scene")) in scene_keys else sk["scene"]
-        motion = cap_motion(s(it.get("motion")).lower() or sk["motion"], limit)
-        needs_face = bool(it["needs_face"]) if isinstance(it.get("needs_face"), bool) else sk["needs_face"]
-        garment_ref = s(it.get("garment_ref")) if s(it.get("garment_ref")) in formats.GARMENT_REFS else sk["garment_ref"]
-        want = beats_for(duration)
-        beats = _beats(it.get("beats"))
-        if len(beats) > want:
-            beats = beats[:want]
-        shot = {
-            "key": sk["key"], "role": sk["role"], "scene": scene, "duration": duration, "camera": camera, "needs_face": needs_face,
-            "garment_ref": garment_ref, "motion": motion, "motion_cap": limit, "beats": beats,
-            "expression": "" if not needs_face else s(it.get("expression")),
-            "voiceover": s(it.get("voiceover")), "on_screen_text": s(it.get("on_screen_text")),
-            "max_syllables": common.max_syllables(duration),
+    warnings: list[dict[str, str]] = []
+    seen_keys: set[str] = set()
+
+    for idx, raw in enumerate(raw_items[:MAX_SEGMENTS]):
+        key = s(raw.get("key")) or f"seg:{idx + 1}"
+        if key in seen_keys:
+            key = f"seg:{idx + 1}"
+        seen_keys.add(key)
+
+        default_dur = planned_durations[idx] if idx < len(planned_durations) else 15
+        duration = _int(raw.get("duration"), default_dur, MIN_DURATION, MAX_DURATION)
+
+        roles_raw = raw.get("ref_roles")
+        if isinstance(roles_raw, str):
+            roles_raw = [x.strip() for x in roles_raw.split(",") if x.strip()]
+        ref_roles = [
+            s(r).lower() for r in (roles_raw if isinstance(roles_raw, list) else [])
+            if s(r).lower() in formats.PRODUCT_REF_ROLES
+        ][:3]
+        if not ref_roles:
+            ref_roles = ["main", "detail"] if idx == 0 else ["detail", "angle"]
+
+        visual_prompt = s(raw.get("visual_prompt"))
+        if not visual_prompt and isinstance(raw.get("beats"), list):
+            visual_prompt = " ".join(s(b) for b in raw["beats"] if s(b))
+        voiceover = s(raw.get("voiceover"))
+        on_screen_text = s(raw.get("on_screen_text"))
+        max_syl = common.max_syllables(duration)
+
+        seg = {
+            "key": key,
+            "title": s(raw.get("title")) or f"Đoạn {idx + 1}",
+            "duration": duration,
+            "ref_roles": ref_roles,
+            "summary_vi": s(raw.get("summary_vi")),
+            "visual_prompt": visual_prompt,
+            "voiceover": voiceover,
+            "on_screen_text": on_screen_text,
+            "max_syllables": max_syl,
+            "chained_from": items[-1]["key"] if items else None,
+            "continuation": bool(items),
         }
-        key = shot["key"]
-        if not beats:
-            warnings.append({"where": key, "code": "beats_missing", "message": f"{key}: chưa có beat nào; clip sẽ chỉ có mô tả máy quay. Thêm ít nhất một beat."})
-        elif len(beats) < want:
-            warnings.append({"where": key, "code": "beats_few", "message": f"{key}: có {len(beats)} beat cho {duration} giây, nên có {want}."})
-        if needs_face and not shot["expression"]:
-            warnings.append({"where": key, "code": "expression_missing", "message": f"{key}: chưa có biểu cảm người mẫu: dễ ra ánh nhìn vô hồn."})
-        n = common.syllables(shot["voiceover"])
-        if n > shot["max_syllables"]:
-            warnings.append({"where": key, "code": "voiceover_too_long",
-                             "message": f"{key}: lời thoại {n} {'âm tiết' if language == 'vi' else 'từ'}, quá mức {shot['max_syllables']} cho {duration} giây."})
-        if common.UNVISUALIZABLE.search(" ".join([shot["voiceover"], shot["on_screen_text"], " ".join(beats)])):
-            warnings.append({"where": key, "code": "script_claims_not_visible",
-                             "message": f"{key}: hứa biến hình/trước-sau/đồ khác nhưng hình chỉ có một bộ đồ: viết lại cho khớp."})
-        warnings += common.lint_text({f"{key} lời thoại": shot["voiceover"], f"{key} chữ": shot["on_screen_text"]}, garment)
-        items.append(shot)
+        if not visual_prompt:
+            warnings.append({"where": key, "code": "prompt_missing", "message": f"{key}: chưa có mô tả hình ảnh cho Flow."})
+        n_syl = common.syllables(voiceover)
+        if voiceover and n_syl > max_syl:
+            warnings.append({
+                "where": key,
+                "code": "voiceover_too_long",
+                "message": f"{key}: lời thoại {n_syl} {'âm tiết' if language == 'vi' else 'từ'} (gợi ý tối đa ~{max_syl} cho {duration}s).",
+            })
+        items.append(seg)
 
     hook_in = content.get("hook") if isinstance(content.get("hook"), dict) else {}
-    allowed = list(fmt.get("hook_types") or formats.HOOK_TYPES)
     hook_type = s(hook_in.get("type")).lower()
     if hook_type not in formats.HOOK_TYPES:
-        hook_type = allowed[0]
-    hook = {"type": hook_type, "on_screen_text": s(hook_in.get("on_screen_text")) or (items[0]["on_screen_text"] if items else "")}
-    if hook_type not in allowed:
-        warnings.append({"where": "hook", "code": "hook_type_off_format", "message": f"Hook kiểu “{hook_type}” không nằm trong các kiểu của format ({', '.join(allowed)})."})
+        hook_type = (angle.get("hook_types") or ["direct"])[0]
+    hook = {
+        "type": hook_type,
+        "on_screen_text": s(hook_in.get("on_screen_text")) or (items[0]["on_screen_text"] if items else ""),
+    }
+
     tags: list[str] = []
     for t in content.get("hashtags") or []:
-        tag = s(t)
+        tag = s(t).replace(" ", "")
         tag = tag if tag.startswith("#") else f"#{tag}" if tag else ""
         if tag and tag not in tags:
             tags.append(tag)
-    out = {
-        "format_id": fmt["id"], "angle_vi": s(content.get("angle_vi")), "hook": hook, "items": items,
-        "caption": s(content.get("caption")), "hashtags": tags, "cta": s(content.get("cta")),
-        "motion_limit": limit, "total_seconds": sum(x["duration"] for x in items),
+
+    return {
+        "version": 4,
+        "angle_id": angle["id"],
+        "product_summary": s(content.get("product_summary")) or s(strategy.get("visual_summary")),
+        "angle_vi": s(content.get("angle_vi")),
+        "hook": hook,
+        "items": items,
+        "caption": s(content.get("caption")),
+        "hashtags": tags,
+        "cta": s(content.get("cta")),
+        "total_seconds": sum(x["duration"] for x in items),
+        "chained": len(items) > 1,
+        "warnings": warnings,
     }
-    warnings += common.lint_text({"caption": out["caption"], "CTA": out["cta"], "hook chữ": hook["on_screen_text"]}, garment)
-    out["warnings"] = warnings
-    return out
 
 
 def run_script(ctx: ExecContext) -> ExecResult:
     req = build_request(ctx.prompts, ctx.params, ctx.inputs, ctx.note)
     data, raw, provider = llm.call_llm_json(req["prompt"], req.get("_image_paths") or None, retries=1)
     content = normalize_script(data, ctx.inputs, ctx.params)
-    return ExecResult([ArtifactSpec("json", json=content, meta={
-        "provider": provider, "template": req["template"], "prompt": req["prompt"], "raw": raw[:4000], "format_id": req["format_id"]})])
+    return ExecResult([
+        ArtifactSpec(
+            "json",
+            json=content,
+            meta={
+                "provider": provider,
+                "template": req["template"],
+                "prompt": req["prompt"],
+                "raw": raw[:4000],
+                "angle_id": req["angle_id"],
+            },
+        )
+    ])

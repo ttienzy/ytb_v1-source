@@ -1,0 +1,26 @@
+{{duration}}-second {{aspect_label}} commercial product video, realistic cinematography, real-time natural pacing.
+
+ATTACHED REFERENCE IMAGES:
+{{ref_legend}}
+
+{{#continuation_rule}}CONTINUITY RULE:
+{{continuation_rule}}
+{{/continuation_rule}}
+PRODUCT FIDELITY:
+Keep the exact real product from the product reference image(s): preserve its true shape, proportions, colors, packaging, material texture, and printed label/logo accurately without redesigning, distorting, or swapping it.
+{{#product_summary}}Product summary: {{product_summary}}{{/product_summary}}
+
+SUBJECT RULE:
+{{subject_rule}}
+
+TIMELINE & ACTION:
+{{visual_prompt}}
+
+AUDIO:
+{{audio_rule}}
+
+AVOID: on-screen text, subtitles, floating captions, watermarks, distorted product logos or labels, jittery morphing, extra unwanted products.
+
+{{#changes}}
+[EXTRA DIRECTION]: {{changes}}
+{{/changes}}

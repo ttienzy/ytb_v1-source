@@ -1,141 +1,76 @@
-import time
-
-import pytest
+"""REST API Chiến dịch AI v4: /meta, /presets, /analyze-product, /clips/{key}/upload, DELETE input, plan & run."""
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import pytest
 
-from app.campaign.router import router
-from app.campaign.service import set_service
-
-from .conftest import SCENES
+from app.campaign import router as campaign_router
+from app.campaign import service as campaign_service
+from app.campaign.executors import llm
 
 
 @pytest.fixture
 def client(svc):
-    set_service(svc)
     app = FastAPI()
-    app.include_router(router)
-    yield TestClient(app)
-    set_service(None)
+    app.include_router(campaign_router.router)
+    prev = campaign_service._service
+    campaign_service.set_service(svc)
+    try:
+        yield TestClient(app)
+    finally:
+        campaign_service.set_service(prev)
 
 
-def wait_idle(client, cid):
-    for _ in range(100):
-        if not client.get(f"/api/campaigns/{cid}/runs").json()["active_exec"]:
-            return
-        time.sleep(0.05)
-    raise AssertionError("chạy chưa xong")
-
-
-def upload(client, cid, name, data):
-    r = client.post(f"/api/campaigns/{cid}/artifacts/upload", files={"file": (name, data, "image/png")})
-    assert r.status_code == 200, r.text
-    return r.json()
-
-
-def setup(client):
-    cid = client.post("/api/campaigns", json={"name": "Áo Haim"}).json()["id"]
-    shirt, person = upload(client, cid, "shirt.png", b"s"), upload(client, cid, "p.jpg", b"p")
-    assert client.post(f"/api/campaigns/{cid}/steps/garment_source/input", json={"files": [{"artifact_id": shirt["id"], "role": "front"}]}).status_code == 200
-    assert client.post(f"/api/campaigns/{cid}/steps/cast/input", json={"files": [{"artifact_id": person["id"], "role": "identity"}]}).status_code == 200
-    assert client.put(f"/api/campaigns/{cid}/steps/scene_set/params", json={"params": {"items": SCENES[:1]}}).status_code == 200
-    assert client.put(f"/api/campaigns/{cid}/steps/style/params", json={"params": {"lighting": "soft"}}).json()["params"] == {"lighting": "soft"}
-    assert client.put(f"/api/campaigns/{cid}/steps/format/params", json={"params": {"format_id": "fit_check"}}).status_code == 200
-    return cid
-
-
-def test_campaign_flow_over_http(client):
-    cid = setup(client)
-    assert client.get("/api/campaigns").json()["campaigns"][0]["id"] == cid
-    state = client.get(f"/api/campaigns/{cid}").json()
-    assert [b["title"] for b in state["blocks"]] == ["Sản phẩm", "Nhân vật & Cảnh", "Format & Kịch bản", "Khung chốt cảnh", "Clip", "Ghép & Xuất"]
-
-    plan = client.post(f"/api/campaigns/{cid}/plan", json={"target": "cast_sheet"}).json()
-    assert plan["items"][-1]["step_key"] == "cast_sheet" and plan["images"] == 1
-
-    r = client.post(f"/api/campaigns/{cid}/run", json={"target": "cast_sheet"})
-    assert r.status_code == 200 and r.json()["exec_id"]
-    wait_idle(client, cid)
-    sheet = next(s for b in client.get(f"/api/campaigns/{cid}").json()["blocks"] for s in b["steps"] if s["key"] == "cast_sheet")
-    assert sheet["elements"][0]["gate"] == "need_approval"
-    art = sheet["elements"][0]["selected_artifact_id"]
-    assert client.get(f"/api/campaigns/artifacts/{art}/file").content.startswith(b"png:")
-    assert client.post(f"/api/campaigns/{cid}/gates/cast_sheet/approve", json={}).json()["state"] == "approved"
-
-
-def test_run_requires_credit_confirmation(client):
-    cid = setup(client)
-    client.post(f"/api/campaigns/{cid}/run", json={"target": "cast_sheet"})
-    wait_idle(client, cid)
-    client.post(f"/api/campaigns/{cid}/gates/cast_sheet/approve", json={})
-    client.post(f"/api/campaigns/{cid}/run", json={"target": "scene_anchor"})
-    wait_idle(client, cid)
-    assert client.post(f"/api/campaigns/{cid}/gates/scene_anchor/approve", json={"element_key": "scene:1"}).status_code == 200
-    client.post(f"/api/campaigns/{cid}/run", json={"target": "script"})
-    wait_idle(client, cid)
-
-    r = client.post(f"/api/campaigns/{cid}/run", json={"target": "clip"})
-    assert r.status_code == 409 and r.json()["error"] == "confirm_required" and r.json()["plan"]["estimated_credit"] == 18
-    r = client.post(f"/api/campaigns/{cid}/run", json={"target": "clip", "confirm_credit": True})
+def test_meta_and_presets_endpoints(client):
+    r = client.get("/api/campaigns/meta")
     assert r.status_code == 200
-    wait_idle(client, cid)
-    runs = client.get(f"/api/campaigns/{cid}/runs").json()["runs"]
-    assert sum(1 for x in runs if x["step_key"] == "clip" and x["state"] == "done") == 4
+    body = r.json()
+    assert "v4" in body["features"] and "sequential_chain" in body["features"]
+    assert body["steps"] == ["product_assets", "cast", "strategy", "script", "clip", "voice", "assemble"]
+
+    p = client.get("/api/campaigns/presets")
+    assert p.status_code == 200
+    presets = p.json()
+    assert len(presets["angles"]) == 7
+    assert any(d["id"] == "15s" and d.get("default") for d in presets["duration_presets"])
+    assert len(presets["categories"]) >= 5
 
 
-def test_error_mapping(client):
-    assert client.get("/api/campaigns/nope").status_code == 404
-    cid = client.post("/api/campaigns", json={"name": "x"}).json()["id"]
-    assert client.put(f"/api/campaigns/{cid}/steps/khong_co/params", json={"params": {}}).status_code == 400
-    assert client.post(f"/api/campaigns/{cid}/plan", json={"target": "khong_co"}).status_code == 400
-    assert client.post(f"/api/campaigns/{cid}/artifacts/upload", files={"file": ("a.exe", b"x", "application/octet-stream")}).status_code == 400
-    assert client.post(f"/api/campaigns/{cid}/gates/fact_sheet/approve", json={}).status_code == 400
-    assert client.post("/api/campaigns", json={"name": "  "}).status_code == 400
+def test_campaign_lifecycle_analyze_and_hybrid_clip_upload(client, monkeypatch):
+    # 1. Tạo chiến dịch (mặc định đa ngành niche=general)
+    c = client.post("/api/campaigns", json={"name": "Sữa tắm Weilaiya"}).json()
+    assert c["niche"] == "general"
+    cid = c["id"]
 
+    # 2. Tải ảnh SP + gán product_assets
+    up = client.post(f"/api/campaigns/{cid}/artifacts/upload", files={"file": ("bottle.png", b"png-bytes", "image/png")})
+    assert up.status_code == 200
+    img_id = up.json()["id"]
+    assert client.post(f"/api/campaigns/{cid}/steps/product_assets/input", json={"files": [{"artifact_id": img_id, "role": "main"}]}).status_code == 200
 
-def test_prompt_endpoints(client):
-    lst = client.get("/api/campaigns/prompts?kind=cast_sheet").json()["templates"]
-    assert [t["template_id"] for t in lst[:2]] == ["system:cast_sheet", "system:cast_sheet_classic"] and lst[0]["read_only"] is True
+    # 3. Clear optional cast input endpoint
+    assert client.delete(f"/api/campaigns/{cid}/steps/cast/input").status_code == 200
 
-    r = client.post("/api/campaigns/prompts/render", json={"template_id": "system:cast_sheet", "changes": "short hair",
-                                                           "variables": {"presentation": "woman"}, "ref_paths": ["a.jpg", "b.png"]}).json()
-    assert "[OPTIONAL CHANGES]: short hair" in r["prompt"] and [x["role"] for x in r["ref_order"]] == ["identity", "outfit"]
+    # 4. AI analyze-product
+    monkeypatch.setattr(
+        llm,
+        "call_llm_json",
+        lambda prompt, image_paths=None, retries=1: ({"product_name": "Weilaiya 450ml", "category": "beauty", "usp": "Cánh hoa tươi"}, "{}", "gemini"),
+    )
+    an = client.post(f"/api/campaigns/{cid}/analyze-product")
+    assert an.status_code == 200 and an.json()["suggestion"]["category"] == "beauty"
 
-    mine = client.post("/api/campaigns/prompts", json={"name": "Mine", "base_id": "system:cast_sheet"}).json()
-    assert mine["version"] == 1 and mine["kind"] == "cast_sheet"
-    v2 = client.put(f"/api/campaigns/prompts/{mine['template_id']}", json={"body": "Mới {{changes}}"}).json()
-    assert v2["version"] == 2
-    assert client.put("/api/campaigns/prompts/system:cast_sheet", json={"body": "x"}).status_code == 400
-    assert client.delete(f"/api/campaigns/prompts/{mine['template_id']}").json() == {"ok": True}
+    # 5. Lưu strategy 30s (2 đoạn) -> chạy script (0 credit)
+    assert client.put(f"/api/campaigns/{cid}/steps/strategy/params", json={"params": {"duration_preset": "30s", "subject_mode": "product_only"}}).status_code == 200
+    run_sc = client.post(f"/api/campaigns/{cid}/run", json={"target": "script"})
+    assert run_sc.status_code == 200 and run_sc.json()["exec_id"]
+    assert campaign_service.get_service().runner.wait(run_sc.json()["exec_id"], timeout=20)
 
+    # 6. Chạy clip mà không confirm -> 409 confirm_required kèm tổng credit 2 đoạn
+    need_confirm = client.post(f"/api/campaigns/{cid}/run", json={"target": "clip", "tier": "draft", "confirm_credit": False})
+    assert need_confirm.status_code == 409 and need_confirm.json()["error"] == "confirm_required"
+    assert need_confirm.json()["plan"]["total_credit"] == 40
 
-def test_formats_and_meta(client):
-    fm = client.get("/api/campaigns/formats").json()["formats"]
-    assert [f["id"] for f in fm][0] == "fit_check" and fm[0]["shot_list"][0]["role"] == "hook"
-    body = client.get("/api/campaigns/meta").json()
-    assert body["gated_steps"] == ["cast_sheet", "clip", "scene_anchor"] and "formats" in body["features"] and "v3" in body["features"]
-    assert body["executors"] == sorted(body["executors"]) and "script" in body["executors"] and body["steps"][0] == "garment_source"
-    assert [b["title"] for b in body["blocks"]][1] == "Nhân vật & Cảnh"
-
-
-def test_cast_library_endpoints(client):
-    cid = client.post("/api/campaigns", json={"name": "x"}).json()["id"]
-    person = upload(client, cid, "p.png", b"person-px")
-    added = client.post("/api/campaigns/cast-library", json={"campaign_id": cid, "artifact_id": person["id"], "name": "Linh"})
-    assert added.status_code == 200
-    lib_id = added.json()["id"]
-    assert client.get("/api/campaigns/cast-library").json()["items"][0]["name"] == "Linh"
-    other = client.post("/api/campaigns", json={"name": "y"}).json()["id"]
-    used = client.post(f"/api/campaigns/{other}/cast/use-library", json={"library_id": lib_id})
-    assert used.status_code == 200 and used.json()["kind"] == "bundle"
-    assert client.delete(f"/api/campaigns/cast-library/{lib_id}").json() == {"ok": True}
-
-
-def test_edit_artifact_endpoint_normalizes_fact_sheet(client):
-    cid = client.post("/api/campaigns", json={"name": "x"}).json()["id"]
-    shirt = upload(client, cid, "s.png", b"s1")
-    client.post(f"/api/campaigns/{cid}/steps/garment_source/input", json={"files": [{"artifact_id": shirt["id"], "role": "front"}]})
-    r = client.put(f"/api/campaigns/{cid}/steps/fact_sheet/artifact", json={"content": {"pattern": "lace", "color": "trắng"}})
-    assert r.status_code == 200
-    data = client.get(f"/api/campaigns/artifacts/{r.json()['id']}/file").json()
-    assert data["risk"]["level"] == "high" and data["color"] == "trắng"
+    # 7. Upload clip thật vào seg:1 (Hybrid Ads) -> tự chọn + pin
+    up_vid = client.post(f"/api/campaigns/{cid}/clips/seg:1/upload", files={"file": ("real_d1.mp4", b"fake-mp4-bytes", "video/mp4")})
+    assert up_vid.status_code == 200
+    assert up_vid.json()["meta"]["source"] == "manual_upload"

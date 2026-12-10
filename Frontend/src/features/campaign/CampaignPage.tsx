@@ -1,55 +1,53 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { AlertCircle, Loader2 } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AlertCircle, Check, Clapperboard, Film, Loader2, Package } from 'lucide-react'
 import './campaign.css'
 import { KeepAlive } from '../../shared/KeepAlive'
 import { useConfirm, type Confirm } from '../../shared/ConfirmDialog'
 import { useFlowState } from '../topbar/useFlowState'
 import {
-  cancelRun, createCampaign, deleteCampaign, getBackendMeta, listCampaigns, listFormats, runTarget, updateCampaign,
+  createCampaign,
+  deleteCampaign,
+  getBackendMeta,
+  listCampaigns,
+  listPresets,
+  runTarget,
+  updateCampaign,
 } from './services/campaignApi.ts'
-import { STAGES, focusSection, focusStage, pendingTasks, sectionDef, sectionStatus, sectionsOf, type SectionId, type StageId } from './services/campaignGuide.ts'
-import { backendMismatch, errorMessage, isRunning, nothingToRunMessage } from './services/campaignView.ts'
-import { RunNeedsConfirmation, type CampaignSummary, type FormatSummary, type Tier } from './types.ts'
+import {
+  backendMismatch,
+  errorMessage,
+  initialWizardStep,
+  nothingToRunMessage,
+} from './services/campaignView.ts'
+import {
+  RunNeedsConfirmation,
+  type CampaignPresets,
+  type CampaignSummary,
+  type Tier,
+  type WizardStep,
+} from './types.ts'
 import { RETRY_MS, useCampaign } from './hooks/useCampaign.ts'
 import { UnsavedContext, type Unsaved } from './hooks/useUnsaved.ts'
 import { CampaignHeader } from './components/CampaignHeader.tsx'
 import { CampaignPicker, NewCampaignForm } from './components/CampaignPicker.tsx'
-import { ErrorBanner, Fold, Lightbox, PanelBoundary } from './components/Common.tsx'
-import { CastLibrary } from './components/CastLibrary.tsx'
-import { CastSheetPanel } from './components/CastSheetPanel.tsx'
-import { FactSheetPanel } from './components/FactSheetPanel.tsx'
-import { ImageInputPanel } from './components/ImageInputPanel.tsx'
-import { AssemblePanel } from './components/AssemblePanel.tsx'
-import { ClipPanel } from './components/ClipPanel.tsx'
-import { BriefPanel, FormatPanel } from './components/FormatPanel.tsx'
-import { NextBar } from './components/NextBar.tsx'
-import { RunsPanel } from './components/RunsPanel.tsx'
-import { SceneAnchorPanel } from './components/SceneAnchorPanel.tsx'
-import { ScenesPanel } from './components/ScenesPanel.tsx'
-import { ScriptPanel } from './components/ScriptPanel.tsx'
-import { Section } from './components/Section.tsx'
-import { StageTabs } from './components/StageTabs.tsx'
-import { StepList } from './components/StepList.tsx'
+import { ErrorBanner, Lightbox, PanelBoundary } from './components/Common.tsx'
+import { SetupStep } from './components/SetupStep.tsx'
+import { ProductionStep } from './components/ProductionStep.tsx'
+import { FinishStep } from './components/FinishStep.tsx'
 
 const read = (key: string): string | null => { try { return localStorage.getItem(key) } catch { return null } }
 const write = (key: string, value: string | null) => { try { value ? localStorage.setItem(key, value) : localStorage.removeItem(key) } catch { /* bỏ qua */ } }
 const LAST_KEY = 'campaign:lastId'
-const stageKey = (id: string) => `campaign:stage:${id}`
-const readStage = (id: string): StageId | null => STAGES.find(s => String(s.id) === read(stageKey(id)))?.id ?? null
+const stepKey = (id: string) => `campaign:step:${id}`
+const readStep = (id: string): WizardStep | null => {
+  const n = Number(read(stepKey(id)))
+  return n === 1 || n === 2 || n === 3 ? n : null
+}
 
-const GARMENT_ROLES = [
-  { value: 'front', label: 'Mặt trước' },
-  { value: 'back', label: 'Mặt sau' },
-  { value: 'detail', label: 'Chi tiết / logo' },
-  { value: 'label', label: 'Nhãn / tag' },
-]
-const CAST_ROLES = [{ value: 'identity', label: 'Nhân dạng (mặt, tóc)' }]
-
-/** `active` = trang đang hiện. Trang được giữ sống khi sang trang khác nên phải tự tải lại lúc hiện ra. */
-export function CampaignPage({ active = true }: { active?: boolean }) {
-  // null = CHƯA BIẾT (đang tải hoặc lỗi), khác với danh sách rỗng
+/** Trang Chiến dịch AI v4: 3 bước gọn nhẹ (Sản phẩm & Chiến lược -> Kịch bản & Video Flow -> Hậu kỳ & Đăng bài). */
+export function CampaignPage({ active = true, onOpenPublisher }: { active?: boolean; onOpenPublisher?: () => void }) {
   const [campaigns, setCampaigns] = useState<CampaignSummary[] | null>(null)
-  const [formats, setFormats] = useState<FormatSummary[] | null>(null)
+  const [presets, setPresets] = useState<CampaignPresets | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(() => read(LAST_KEY))
   const [loadFailed, setLoadFailed] = useState(false)
   const [createError, setCreateError] = useState('')
@@ -66,15 +64,16 @@ export function CampaignPage({ active = true }: { active?: boolean }) {
   }, [])
 
   const reload = useCallback(async () => {
-    const [list, formatList, meta] = await Promise.allSettled([listCampaigns(), listFormats(), getBackendMeta()])
+    const [list, presetRes, meta] = await Promise.allSettled([listCampaigns(), listPresets(), getBackendMeta()])
     if (list.status === 'fulfilled') {
       setCampaigns(list.value)
       setSelectedId(cur => (cur && list.value.some(c => c.id === cur) ? cur : list.value[0]?.id ?? null))
     }
-    if (formatList.status === 'fulfilled') setFormats(formatList.value)
+    if (presetRes.status === 'fulfilled') setPresets(presetRes.value)
     if (meta.status === 'fulfilled') setBackendWarning(backendMismatch(meta.value))
-    setLoadFailed(list.status === 'rejected' || formatList.status === 'rejected')
+    setLoadFailed(list.status === 'rejected')
   }, [])
+
   useEffect(() => { if (active) void reload() }, [active, reload])
   useEffect(() => {
     if (!active || !loadFailed) return
@@ -83,12 +82,17 @@ export function CampaignPage({ active = true }: { active?: boolean }) {
   }, [active, loadFailed, reload])
   useEffect(() => { if (campaigns) write(LAST_KEY, selectedId) }, [campaigns, selectedId])
 
-  /** Đổi chiến dịch sẽ bỏ phần đang sửa dở: hỏi trước. */
   const leaveOk = useCallback(async (): Promise<boolean> => {
     const names = Object.values(unsaved.current)
     if (names.length === 0) return true
-    return confirm({ title: 'Bỏ phần chưa lưu?', message: `Chưa lưu: ${names.join(', ')}. Đổi chiến dịch sẽ mất phần này.`, confirmLabel: 'Bỏ và đổi chiến dịch', danger: true })
+    return confirm({
+      title: 'Bỏ phần chưa lưu?',
+      message: `Chưa lưu: ${names.join(', ')}. Đổi chiến dịch sẽ mất phần này.`,
+      confirmLabel: 'Bỏ và đổi chiến dịch',
+      danger: true,
+    })
   }, [confirm])
+
   const select = async (id: string) => { if (await leaveOk()) setSelectedId(id) }
   const create = async (name: string): Promise<boolean> => {
     if (!(await leaveOk())) return false
@@ -98,7 +102,10 @@ export function CampaignPage({ active = true }: { active?: boolean }) {
       setSelectedId(c.id)
       setCreateError('')
       return true
-    } catch (e) { setCreateError(errorMessage(e)); return false }
+    } catch (e) {
+      setCreateError(errorMessage(e))
+      return false
+    }
   }
 
   return (
@@ -123,13 +130,26 @@ export function CampaignPage({ active = true }: { active?: boolean }) {
           !loadFailed && <p className="cp-note"><Loader2 size={14} className="spinning" /> Đang tải chiến dịch…</p>
         ) : selectedId && campaigns.some(c => c.id === selectedId) ? (
           <UnsavedContext.Provider value={reportUnsaved}>
-            <Workspace key={selectedId} campaignId={selectedId} active={active} formats={formats} campaigns={campaigns} unsaved={unsavedIds} confirm={confirm}
-                       onSelect={id => void select(id)} onCreate={create} onListChanged={reload} />
+            <Workspace
+              key={selectedId}
+              campaignId={selectedId}
+              active={active}
+              presets={presets}
+              campaigns={campaigns}
+              unsaved={unsavedIds}
+              confirm={confirm}
+              onSelect={id => void select(id)}
+              onCreate={create}
+              onListChanged={reload}
+              onOpenPublisher={onOpenPublisher}
+            />
           </UnsavedContext.Provider>
         ) : (
           <section className="cp-card cp-first" data-testid="first-campaign">
-            <h2>Tạo chiến dịch đầu tiên</h2>
-            <p className="cp-hint">Mỗi chiến dịch là một sản phẩm: bạn đưa ảnh áo và ảnh người mẫu, app dựng thành video quảng cáo.</p>
+            <h2>Tạo chiến dịch quảng cáo đầu tiên</h2>
+            <p className="cp-hint">
+              Hỗ trợ mọi ngành hàng (mỹ phẩm, thời trang, gia dụng, F&B, công nghệ…). Tải 1–5 ảnh sản phẩm thật, tạo video Flow Omni 1.2 mặc định 15 giây (không cần mặt nhân vật) hoặc nối tuần tự từ frame cuối lên 20–45 giây.
+            </p>
             <NewCampaignForm onCreate={create} />
           </section>
         )}
@@ -141,52 +161,51 @@ export function CampaignPage({ active = true }: { active?: boolean }) {
 interface WorkspaceProps {
   campaignId: string
   active: boolean
-  formats: FormatSummary[] | null
+  presets: CampaignPresets | null
   campaigns: CampaignSummary[]
   unsaved: string[]
   confirm: Confirm
   onSelect: (id: string) => void
   onCreate: (name: string) => Promise<boolean>
   onListChanged: () => Promise<void>
+  onOpenPublisher?: () => void
 }
 
-/** Mục nào chứa thẻ đang sửa dở. */
-const UNSAVED_SECTION: Record<string, SectionId> = { garment_source: 'product', fact_sheet: 'product', brief: 'strategy', cast: 'cast', scenes: 'scenes', script: 'script' }
-
-function Workspace({ campaignId, active, formats, campaigns, unsaved, confirm, onSelect, onCreate, onListChanged }: WorkspaceProps) {
-  const [tier, setTier] = useState<Tier>('draft')
-  const { state, artifacts, runs, loading, error, setError, loadError, refresh } = useCampaign(campaignId, tier)
-  const [stage, setStageState] = useState<StageId | null>(() => readStage(campaignId))
-  const [open, setOpen] = useState<Partial<Record<SectionId, boolean>>>({})
-  const [scrollTo, setScrollTo] = useState<{ section: SectionId; n: number } | null>(null)
+function Workspace({
+  campaignId,
+  active,
+  presets,
+  campaigns,
+  unsaved,
+  confirm,
+  onSelect,
+  onCreate,
+  onListChanged,
+  onOpenPublisher,
+}: WorkspaceProps) {
+  const [tier, setTier] = useState<Tier>('final')
+  const { state, artifacts, loading, error, setError, loadError, refresh } = useCampaign(campaignId, tier)
+  const [step, setStepState] = useState<WizardStep | null>(() => readStep(campaignId))
   const [busy, setBusy] = useState(false)
   const [lightbox, setLightbox] = useState<string | null>(null)
 
-  // Trang hiện lại sau khi ở trang khác: có thể đã có kết quả mới
   const wasActive = useRef(active)
   useEffect(() => {
     if (active && !wasActive.current) void refresh()
     wasActive.current = active
   }, [active, refresh])
 
-  const tasks = useMemo(() => (state ? pendingTasks(state) : []), [state])
-  const shownStage: StageId = stage ?? (state ? focusStage(state, tasks) : 1)
-  const flow = useFlowState(active && shownStage === 3)
+  const shownStep: WizardStep = step ?? initialWizardStep(state)
+  const flow = useFlowState(active && shownStep === 2)
 
-  const setStage = useCallback((s: StageId) => { setStageState(s); write(stageKey(campaignId), String(s)) }, [campaignId])
+  const setStep = useCallback((s: WizardStep) => {
+    setStepState(s)
+    write(stepKey(campaignId), String(s))
+  }, [campaignId])
 
-  // Vào một chặng lần đầu: mở sẵn đúng một mục. Sau đó giữ nguyên lựa chọn của người dùng (không tự gập mục đang xem).
   useEffect(() => {
-    if (!state) return
-    setStageState(cur => cur ?? focusStage(state, pendingTasks(state)))
-    setOpen(cur => (sectionsOf(shownStage).some(s => s.id in cur) ? cur : { ...cur, [focusSection(state, shownStage, tasks)]: true }))
-  }, [state, shownStage, tasks])
-
-  const goTo = useCallback((section: SectionId) => {
-    setStage(sectionDef(section).stage)
-    setOpen(cur => ({ ...cur, [section]: true }))
-    setScrollTo(cur => ({ section, n: (cur?.n ?? 0) + 1 }))
-  }, [setStage])
+    if (state && step === null) setStepState(initialWizardStep(state))
+  }, [state, step])
 
   const onRun = useCallback(async (target: string, elements?: string[], tierOverride?: Tier) => {
     const runTier = tierOverride ?? tier
@@ -199,20 +218,27 @@ function Workspace({ campaignId, active, formats, campaigns, unsaved, confirm, o
       } catch (e) {
         if (!(e instanceof RunNeedsConfirmation)) throw e
         const credit = e.plan.estimated_credit ?? e.plan.total_credit
-        if (e.kind === 'over_budget') throw new Error(`Vượt trần credit của chiến dịch (cần khoảng ${credit}, đã dùng ${e.plan.spent_credit}, trần ${e.plan.credit_cap}).`)
+        if (e.kind === 'over_budget') {
+          throw new Error(`Vượt trần credit của chiến dịch (cần khoảng ${credit}, đã dùng ${e.plan.spent_credit}, trần ${e.plan.credit_cap}).`)
+        }
+        const runCount = e.plan.items.filter(i => i.step_key === 'clip' && i.action === 'run').length
         const ok = await confirm({
-          title: `Tạo clip, tốn khoảng ${credit} credit Flow?`,
+          title: runCount > 1
+            ? `Chạy nối khung ${runCount} đoạn, tốn khoảng ${credit} credit Flow?`
+            : `Tạo video trên Google Flow, tốn khoảng ${credit} credit?`,
           message: [
-            e.plan.unknown_cost_items ? `${e.plan.unknown_cost_items} việc chưa đo được giá nên đây là số dự kiến.` : '',
-            flow === 'off' ? 'Flow đang chưa kết nối: mở tab Google Flow trước, nếu không lệnh sẽ lỗi.' : 'Lệnh đã gửi lên Flow thì không hủy được.',
+            runCount > 1 ? 'Hệ thống chạy tuần tự từng đoạn, tự trích frame cuối đoạn trước để nối đoạn sau; nếu lỗi giữa chừng sẽ dừng ngay để bảo toàn credit.' : '',
+            flow === 'off' ? 'Google Flow đang chưa kết nối extension: hãy mở tab Google Flow trước khi xác nhận.' : 'Lệnh đã gửi lên Flow sẽ tiêu tốn credit thật.',
           ].filter(Boolean).join(' '),
-          confirmLabel: `Tạo (khoảng ${credit} credit)`,
+          confirmLabel: `Xác nhận tạo (~${credit} credit)`,
         })
         if (!ok) return
         started = await runTarget(campaignId, target, runTier, true, elements)
       }
       if (!started.exec_id) setError(nothingToRunMessage(started.plan, target))
-    } catch (e) { setError(errorMessage(e)) } finally {
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
       setBusy(false)
       await refresh()
     }
@@ -226,85 +252,143 @@ function Workspace({ campaignId, active, formats, campaigns, unsaved, confirm, o
   }
   const remove = async () => {
     if (!state?.campaign) return
-    const ok = await confirm({ title: `Xóa chiến dịch “${state.campaign.name}”?`, message: 'Toàn bộ ảnh và kết quả của chiến dịch sẽ bị xóa, không hoàn tác được.', confirmLabel: 'Xóa chiến dịch', danger: true })
+    const ok = await confirm({
+      title: `Xóa chiến dịch “${state.campaign.name}”?`,
+      message: 'Toàn bộ ảnh và video của chiến dịch này sẽ bị xóa vĩnh viễn.',
+      confirmLabel: 'Xóa chiến dịch',
+      danger: true,
+    })
     if (!ok) return
     try { await deleteCampaign(campaignId); await onListChanged() } catch (e) { setError(errorMessage(e)) }
   }
 
+  const progress = useMemo(() => {
+    const steps = state?.blocks.flatMap(b => b.steps) ?? []
+    const hasProducts = !!steps.find(s => s.key === 'product_assets')?.elements[0]?.selected_artifact_id
+    const hasScript = !!steps.find(s => s.key === 'script')?.elements[0]?.selected_artifact_id
+    const clips = steps.find(s => s.key === 'clip')?.elements.filter(e => e.element_key) ?? []
+    const clipsDone = clips.filter(e => !!e.selected_artifact_id).length
+    const hasFinal = !!steps.find(s => s.key === 'assemble')?.elements[0]?.selected_artifact_id
+    return {
+      step1Done: hasProducts,
+      step2Done: hasScript && clips.length > 0 && clipsDone === clips.length,
+      step2Sub: clips.length > 0 ? `${clipsDone}/${clips.length} đoạn` : hasScript ? 'Đã có kịch bản' : 'Chưa viết kịch bản',
+      step3Done: hasFinal,
+    }
+  }, [state])
+
   if (!state?.campaign) {
     return loadError
-      ? <div className="cp-error" role="alert" data-testid="load-error"><AlertCircle size={16} aria-hidden /><span>Không tải được chiến dịch này. App đang tự thử lại.</span>
-          <button type="button" className="btn-g cp-small" onClick={() => void refresh()}>Thử lại ngay</button></div>
+      ? (
+        <div className="cp-error" role="alert" data-testid="load-error">
+          <AlertCircle size={16} aria-hidden />
+          <span>Không tải được chiến dịch này. App đang tự thử lại.</span>
+          <button type="button" className="btn-g cp-small" onClick={() => void refresh()}>Thử lại ngay</button>
+        </div>
+      )
       : <p className="cp-note">{loading && <Loader2 size={14} className="spinning" />} Đang tải chiến dịch…</p>
   }
 
-  const running = isRunning(state)
-  const formatList = formats ?? []
-  const formatId = String(state.blocks.flatMap(b => b.steps).find(s => s.key === 'format')?.params.format_id ?? '')
-  const formatName = formatList.find(f => f.id === formatId)?.name_vi ?? ''
-  const common = { campaignId, state, artifacts, onChanged: refresh, onError: setError, onPreview: setLightbox }
-  const unknownRuns = runs.filter(r => r.state === 'unknown').length
-  const stageBlocks: Record<StageId, number[]> = { 1: [1], 2: [2, 3, 4], 3: [5, 6] }
-
-  const content: Record<SectionId, () => ReactNode> = {
-    product: () => (
-      <div className="cp-split cp-split-sticky">
-        <ImageInputPanel {...common} stepKey="garment_source" title="Ảnh sản phẩm" roles={GARMENT_ROLES} maxImages={4}
-          hint="Ảnh áo thật: mặt trước (dùng cho ảnh mẫu và khung chốt), chi tiết/logo (dùng cho shot cận), mặt sau, nhãn. Gemini xem tất cả." />
-        <FactSheetPanel {...common} busy={busy} onRun={onRun} />
-      </div>
-    ),
-    strategy: () => (
-      <>
-        <BriefPanel campaignId={campaignId} state={state} onChanged={refresh} onError={setError} />
-        <FormatPanel campaignId={campaignId} state={state} formats={formatList} loading={formats === null} busy={busy} onChanged={refresh} onError={setError} />
-      </>
-    ),
-    cast: () => (
-      <div className="cp-split">
-        <div className="cp-col">
-          <ImageInputPanel {...common} stepKey="cast" title="Ảnh nhân vật" roles={CAST_ROLES} maxImages={1}
-            hint="Một ảnh rõ mặt và tóc, nền càng sạch càng tốt. Ảnh có chữ/phụ đề đóng cứng có thể lọt vào ảnh tạo ra." />
-          <CastLibrary {...common} confirm={confirm} />
-        </div>
-        <CastSheetPanel {...common} busy={busy} onRun={onRun} />
-      </div>
-    ),
-    scenes: () => <ScenesPanel {...common} formats={formatList} busy={busy} onRun={onRun} />,
-    anchors: () => <SceneAnchorPanel {...common} busy={busy} onRun={onRun} />,
-    script: () => <ScriptPanel {...common} busy={busy} onRun={onRun} />,
-    clips: () => <ClipPanel {...common} formats={formatList} busy={busy} onRun={onRun} tier={tier} onTier={setTier} flow={flow} confirm={confirm} />,
-    final: () => <AssemblePanel {...common} busy={busy} onRun={onRun} />,
-  }
+  const WIZARD_STEPS: { id: WizardStep; title: string; sub: string; done: boolean; icon: typeof Package; dirty: boolean }[] = [
+    { id: 1, title: '1. Sản phẩm & Chiến lược', sub: progress.step1Done ? 'Đã nạp ảnh SP' : 'Tải ảnh sản phẩm', done: progress.step1Done, icon: Package, dirty: unsaved.some(u => u === 'product_assets' || u === 'strategy' || u === 'cast') },
+    { id: 2, title: '2. Kịch bản & Video Flow', sub: progress.step2Sub, done: progress.step2Done, icon: Clapperboard, dirty: unsaved.includes('script') },
+    { id: 3, title: '3. Hậu kỳ & Đăng bài', sub: progress.step3Done ? 'Đã ghép video' : 'Ghép & Hook A/B', done: progress.step3Done, icon: Film, dirty: false },
+  ]
 
   return (
     <>
-      <CampaignHeader campaign={state.campaign} spent={state.spent_credit} onRename={rename} onSetCap={saveCap} onDelete={() => void remove()}
-                      picker={<CampaignPicker campaigns={campaigns} current={state.campaign} onSelect={onSelect} onCreate={onCreate} />} />
+      <CampaignHeader
+        campaign={state.campaign}
+        spent={state.spent_credit}
+        onRename={rename}
+        onSetCap={saveCap}
+        onDelete={() => void remove()}
+        picker={<CampaignPicker campaigns={campaigns} current={state.campaign} onSelect={onSelect} onCreate={onCreate} />}
+      />
 
-      <StageTabs state={state} tasks={tasks} active={shownStage} onSelect={setStage} />
-      {loadError && <div className="cp-error" role="alert"><AlertCircle size={16} aria-hidden /><span>Mất kết nối, đang hiện dữ liệu cũ. App đang tự thử lại.</span></div>}
+      {/* Thanh 3 bước v4 */}
+      <nav className="cp-stepper" aria-label="Quy trình 3 bước Chiến dịch AI">
+        {WIZARD_STEPS.map(ws => {
+          const Icon = ws.icon
+          const isActive = shownStep === ws.id
+          return (
+            <button
+              key={ws.id}
+              type="button"
+              className={`cp-step-tab ${isActive ? 'is-active' : ''} ${ws.done ? 'is-done' : ''}`}
+              aria-current={isActive ? 'step' : undefined}
+              onClick={() => setStep(ws.id)}
+              data-testid={`wizard-step-${ws.id}`}
+            >
+              <span className="cp-step-ico">{ws.done ? <Check size={14} strokeWidth={3} /> : <Icon size={14} />}</span>
+              <span className="cp-step-text">
+                <strong>{ws.title}</strong>
+                <small>{ws.dirty ? 'Có thay đổi chưa lưu' : ws.sub}</small>
+              </span>
+            </button>
+          )
+        })}
+      </nav>
+
+      {loadError && (
+        <div className="cp-error" role="alert">
+          <AlertCircle size={16} aria-hidden />
+          <span>Mất kết nối, đang hiển thị dữ liệu cũ. App đang tự thử lại.</span>
+        </div>
+      )}
       <ErrorBanner message={error} onClose={() => setError('')} />
-      <NextBar state={state} tasks={tasks} running={running} onGo={goTo}
-               onCancel={() => void cancelRun(campaignId).then(refresh).catch(e => setError(errorMessage(e)))} />
 
-      {STAGES.map(st => (
-        <KeepAlive key={st.id} active={shownStage === st.id} className="cp-panels">
-          {sectionsOf(st.id).map(def => (
-            <Section key={def.id} def={def} status={sectionStatus(state, def.id, tasks, formatName)} open={open[def.id] ?? false}
-                     unsaved={unsaved.some(id => UNSAVED_SECTION[id] === def.id)}
-                     scrollKey={scrollTo?.section === def.id ? scrollTo.n : 0}
-                     onToggle={() => setOpen(cur => ({ ...cur, [def.id]: !(cur[def.id] ?? false) }))}>
-              <PanelBoundary label={def.title}>{content[def.id]()}</PanelBoundary>
-            </Section>
-          ))}
-          <Fold className="cp-fold-card" key={`tech-${unknownRuns > 0}`} defaultOpen={unknownRuns > 0} testId={`tech-details-${st.id}`}
-                title="Chi tiết kỹ thuật" meta={unknownRuns > 0 ? `${unknownRuns} lần chạy chưa rõ kết quả cần kiểm tra` : `sổ chạy (${runs.length})`}>
-            {state.blocks.filter(b => stageBlocks[st.id].includes(b.block)).map(b => <StepList key={b.block} block={b} />)}
-            <RunsPanel runs={runs} confirm={confirm} onChanged={refresh} onError={setError} />
-          </Fold>
-        </KeepAlive>
-      ))}
+      <KeepAlive active={shownStep === 1} className="cp-panels">
+        <PanelBoundary label="Sản phẩm & Chiến lược">
+          <SetupStep
+            campaignId={campaignId}
+            state={state}
+            artifacts={artifacts}
+            presets={presets}
+            confirm={confirm}
+            onChanged={refresh}
+            onError={setError}
+            onPreview={setLightbox}
+            onNext={() => setStep(2)}
+          />
+        </PanelBoundary>
+      </KeepAlive>
+
+      <KeepAlive active={shownStep === 2} className="cp-panels">
+        <PanelBoundary label="Kịch bản & Video Flow">
+          <ProductionStep
+            campaignId={campaignId}
+            state={state}
+            artifacts={artifacts}
+            busy={busy}
+            tier={tier}
+            onTier={setTier}
+            flow={flow}
+            confirm={confirm}
+            onChanged={refresh}
+            onRun={onRun}
+            onError={setError}
+            onPreview={setLightbox}
+            onNext={() => setStep(3)}
+          />
+        </PanelBoundary>
+      </KeepAlive>
+
+      <KeepAlive active={shownStep === 3} className="cp-panels">
+        <PanelBoundary label="Hậu kỳ & Đăng bài">
+          <FinishStep
+            campaignId={campaignId}
+            state={state}
+            artifacts={artifacts}
+            busy={busy}
+            onChanged={refresh}
+            onRun={onRun}
+            onError={setError}
+            onOpenPublisher={onOpenPublisher}
+          />
+        </PanelBoundary>
+      </KeepAlive>
+
       <Lightbox src={lightbox} onClose={() => setLightbox(null)} />
     </>
   )

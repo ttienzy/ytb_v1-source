@@ -1,4 +1,4 @@
-"""Fixture dùng chung: DB SQLite tạm + executor giả (không gọi AI/Flow thật, không tốn credit). Đồ thị v3 (format + cảnh)."""
+"""Fixture dùng chung cho Chiến dịch AI v4: DB SQLite tạm + executor giả (0 credit)."""
 from __future__ import annotations
 
 import pytest
@@ -12,65 +12,89 @@ from app.campaign.runner import ArtifactSpec, ExecContext, ExecResult
 from app.campaign.service import CampaignService
 from app.db import Base
 
-SCENES = [
-    {"key": "scene:1", "name": "Phố", "place": "a quiet city sidewalk with blurred shopfronts", "time": "late afternoon",
-     "light": "warm sun from the left", "mood": "easy, urban", "action": "walking slowly toward the camera"},
-    {"key": "scene:2", "name": "Cà phê", "place": "a bright cafe beside a large window", "time": "morning",
-     "light": "soft window light from the right", "mood": "calm, cozy", "action": "sitting at the window table"},
-]
-
 
 def make_executors(calls: list[tuple[str, str, str]]) -> dict:
-    """Mỗi executor ghi (step, element, tier) vào `calls` rồi trả artifact xác định theo vân tay."""
+    """Mỗi executor ghi (step, element, tier) vào `calls` và trả artifact giả chuẩn v4."""
 
-    def json_step(step: str, extra=None):
-        def fn(ctx: ExecContext) -> ExecResult:
-            calls.append((step, ctx.element_key, ctx.tier))
-            content = {"step": step, "fp": ctx.fingerprint}
-            if extra:
-                content.update(extra(ctx))
-            return ExecResult([ArtifactSpec("json", json=content)])
-        return fn
+    def script_exec(ctx: ExecContext) -> ExecResult:
+        calls.append(("script", ctx.element_key, ctx.tier))
+        strategy = common.load_input(ctx.inputs, "strategy")
+        durations = formats.resolve_segment_durations(strategy)
+        items = [
+            {
+                "key": f"seg:{i + 1}",
+                "title": f"Đoạn {i + 1}",
+                "duration": sec,
+                "ref_roles": ["main", "detail"],
+                "visual_prompt": f"[0-{sec}s] Product showcase segment {i + 1}",
+                "summary_vi": f"Mô tả đoạn {i + 1}",
+                "voiceover": f"Lời thoại đoạn {i + 1}",
+                "on_screen_text": f"Chữ nổi {i + 1}",
+            }
+            for i, sec in enumerate(durations)
+        ]
+        doc = script.normalize_script(
+            {
+                "angle_id": strategy.get("angle_id") or "problem_solution",
+                "angle_vi": "Góc bán hàng thử nghiệm",
+                "product_summary": "Chai sữa tắm cánh hoa Weilaiya 450ml",
+                "hook": {"type": "direct", "on_screen_text": "Hook mở màn"},
+                "items": items,
+                "caption": "Caption bán hàng",
+                "hashtags": ["#weilaiya", "#skincare"],
+                "cta": "Bấm giỏ hàng ngay",
+            },
+            ctx.inputs,
+            ctx.params,
+        )
+        return ExecResult([ArtifactSpec("json", json=doc)])
 
-    def script_doc(ctx: ExecContext) -> dict:
-        """Kịch bản giả nhưng qua chuẩn hóa THẬT (khung theo format), để sửa tay một shot không làm đổi các shot khác."""
-        fmt = formats.resolve(common.load_input(ctx.inputs, "format"))
-        skel = script.skeleton(fmt, script.scenes_of(ctx.inputs), common.garment_of(ctx.inputs))
-        items = [{"key": sk["key"], "beats": [f"beat {k} of {sk['key']}" for k in range(1, sk["beats_n"] + 1)],
-                  "expression": "soft smile", "voiceover": f"lời {sk['key']}", "on_screen_text": f"chữ {sk['key']}"} for sk in skel]
-        return script.normalize_script({"items": items, "hook": {"type": "direct", "on_screen_text": "Hook"}, "angle_vi": "ý",
-                                        "caption": "caption", "hashtags": ["#ootd"], "cta": "Mua ngay"}, ctx.inputs, ctx.params)
-
-    def image_step(step: str):
-        def fn(ctx: ExecContext) -> ExecResult:
-            calls.append((step, ctx.element_key, ctx.tier))
-            count = int(ctx.params.get("count") or 1) if step == "cast_sheet" else 1
-            return ExecResult([ArtifactSpec("image", ext="png", data=f"png:{ctx.fingerprint}:{i}".encode(), meta={"aspect": "9:16" if step != "cast_sheet" else "16:9"})
-                               for i in range(count)])
-        return fn
-
-    def clip(ctx: ExecContext) -> ExecResult:
+    def clip_exec(ctx: ExecContext) -> ExecResult:
         calls.append(("clip", ctx.element_key, ctx.tier))
         credit = 20 if ctx.tier == "draft" else 60
-        return ExecResult([ArtifactSpec("video", ext="mp4", data=f"mp4:{ctx.fingerprint}".encode())], credit_actual=credit)
+        prev_refs = ctx.inputs.get("prev_clip") or []
+        meta = {
+            "shot": ctx.element_key,
+            "tier": ctx.tier,
+            "is_continuation": bool(prev_refs),
+            "prev_last_frame": prev_refs[0].get("last_frame_path") if prev_refs else "",
+        }
+        return ExecResult(
+            [
+                ArtifactSpec("video", ext="mp4", data=f"mp4:{ctx.element_key}:{ctx.fingerprint}".encode(), meta=meta),
+                ArtifactSpec(
+                    "image",
+                    ext="jpg",
+                    data=f"jpg-last-frame:{ctx.element_key}:{ctx.fingerprint}".encode(),
+                    meta={"role": "last_frame", "source_shot": ctx.element_key},
+                ),
+            ],
+            credit_actual=credit,
+            primary=0,
+        )
+
+    def voice_exec(ctx: ExecContext) -> ExecResult:
+        calls.append(("voice", ctx.element_key, ctx.tier))
+        return ExecResult([ArtifactSpec("json", json={"step": "voice", "fp": ctx.fingerprint})])
+
+    def assemble_exec(ctx: ExecContext) -> ExecResult:
+        calls.append(("assemble", ctx.element_key, ctx.tier))
+        return ExecResult([ArtifactSpec("video", ext="mp4", data=f"final:{ctx.fingerprint}".encode(), meta={"bgm": []})])
 
     return {
-        "fact_sheet": json_step("fact_sheet"),
-        "cast_sheet": image_step("cast_sheet"),
-        "scene_plate": image_step("scene_plate"),
-        "script": json_step("script", script_doc),
-        "scene_anchor": image_step("scene_anchor"),
-        "clip": clip,
-        "voice": json_step("voice"),
-        "assemble": json_step("assemble"),
-        "export_pack": json_step("export_pack"),
+        "script": script_exec,
+        "clip": clip_exec,
+        "voice": voice_exec,
+        "assemble": assemble_exec,
     }
 
 
 @pytest.fixture
 def env(tmp_path):
-    engine = create_engine(f"sqlite:///{(tmp_path / 't.db').as_posix()}",
-                           connect_args={"check_same_thread": False, "timeout": 30})
+    engine = create_engine(
+        f"sqlite:///{(tmp_path / 't.db').as_posix()}",
+        connect_args={"check_same_thread": False, "timeout": 30},
+    )
     Base.metadata.create_all(engine, tables=ALL_TABLES)
     factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
     calls: list[tuple[str, str, str]] = []
@@ -90,22 +114,49 @@ def calls(env):
     return env[1]
 
 
-def prime(svc: CampaignService, name: str = "Áo Haim", format_id: str = "fit_check", scenes: list | None = None) -> str:
-    """Chiến dịch có đủ đầu vào: ảnh áo + ảnh nhân vật + hồ sơ nhân vật + cảnh + phong cách + brief + format."""
+def prime(
+    svc: CampaignService,
+    name: str = "Sữa tắm Weilaiya",
+    *,
+    subject_mode: str = "product_only",
+    duration_preset: str = "15s",
+    angle_id: str = "problem_solution",
+    with_cast_file: bool = False,
+) -> str:
+    """Tạo chiến dịch v4 đủ đầu vào (mặc định không cần mặt nhân vật, 15s)."""
     cid = svc.create_campaign(name)["id"]
-    shirt = svc.upload_image(cid, "shirt.png", b"shirt-bytes-1")
-    shirt2 = svc.upload_image(cid, "shirt_back.png", b"shirt-bytes-2")
-    detail = svc.upload_image(cid, "shirt_logo.png", b"shirt-bytes-3")
-    person = svc.upload_image(cid, "person.jpg", b"person-bytes")
-    svc.set_input_files(cid, "garment_source", [{"artifact_id": shirt["id"], "role": "front"},
-                                                {"artifact_id": shirt2["id"], "role": "back"},
-                                                {"artifact_id": detail["id"], "role": "detail"}])
-    svc.set_input_files(cid, "cast", [{"artifact_id": person["id"], "role": "identity"}])
-    svc.set_params(cid, "cast_profile", {"presentation": "woman"})
-    svc.set_params(cid, "scene_set", {"items": SCENES if scenes is None else scenes})
-    svc.set_params(cid, "style", {"lighting": "soft"})
-    svc.set_params(cid, "brief", {"audience": "nữ 18-25"})
-    svc.set_params(cid, "format", {"format_id": format_id})
+    p1 = svc.upload_image(cid, "bottle_front.png", b"img-product-1")
+    p2 = svc.upload_image(cid, "bottle_detail.png", b"img-product-2")
+    p3 = svc.upload_image(cid, "bottle_angle.png", b"img-product-3")
+    svc.set_input_files(
+        cid,
+        "product_assets",
+        [
+            {"artifact_id": p1["id"], "role": "main"},
+            {"artifact_id": p2["id"], "role": "detail"},
+            {"artifact_id": p3["id"], "role": "angle"},
+        ],
+    )
+    if with_cast_file or subject_mode == "with_cast":
+        person = svc.upload_image(cid, "koc.jpg", b"img-koc")
+        svc.set_input_files(cid, "cast", [{"artifact_id": person["id"], "role": "identity"}])
+    svc.set_params(
+        cid,
+        "strategy",
+        {
+            "product_name": name,
+            "category": "beauty",
+            "usp": "Cánh hoa tươi thật, lưu hương 12 giờ, mềm da",
+            "pain_points": "Da khô, nhanh bay mùi",
+            "audience": "Nữ 22-35 tuổi",
+            "subject_mode": subject_mode,
+            "duration_preset": duration_preset,
+            "angle_id": angle_id,
+            "aspect": "9:16",
+            "audio_mode": "flow_native",
+            "language": "vi",
+        },
+    )
     return cid
 
 
@@ -129,24 +180,3 @@ def element_state(svc: CampaignService, cid: str, step: str, element: str = "", 
 
 def elements_of(svc: CampaignService, cid: str, step: str) -> list[str]:
     return [e["element_key"] for b in svc.state(cid)["blocks"] for st in b["steps"] if st["key"] == step for e in st["elements"]]
-
-
-def approve_cast_sheet(svc: CampaignService, cid: str) -> None:
-    """Kịch bản và khung chốt nhìn cast sheet đã duyệt: mọi test chạy chuỗi phải duyệt cast sheet trước."""
-    run_and_wait(svc, cid, "cast_sheet")
-    svc.decide_gate(cid, "cast_sheet", "approved")
-
-
-def approve_scene_anchors(svc: CampaignService, cid: str) -> None:
-    """Duyệt cast sheet, tạo ảnh bối cảnh + khung chốt cho mọi cảnh rồi duyệt hết (cổng trước bước tốn credit)."""
-    approve_cast_sheet(svc, cid)
-    run_and_wait(svc, cid, "scene_anchor")
-    for k in elements_of(svc, cid, "scene_anchor"):
-        svc.decide_gate(cid, "scene_anchor", "approved", element_key=k)
-
-
-def reach_clips(svc: CampaignService, cid: str) -> None:
-    """Chạy tới khi có clip nháp cho mọi shot (đã duyệt cast sheet, kịch bản, khung chốt)."""
-    approve_scene_anchors(svc, cid)
-    run_and_wait(svc, cid, "script")
-    run_and_wait(svc, cid, "clip", confirm=True)

@@ -85,7 +85,7 @@ class CampaignService:
         return {"id": c.id, "name": c.name, "niche": c.niche, "platform": c.platform, "credit_cap": c.credit_cap,
                 "created_at": c.created_at.isoformat(), "updated_at": c.updated_at.isoformat()}
 
-    def create_campaign(self, name: str, niche: str = "fashion", platform: str = "tiktok",
+    def create_campaign(self, name: str, niche: str = "general", platform: str = "tiktok",
                         credit_cap: int | None = None) -> dict[str, Any]:
         if not name.strip():
             raise CampaignError("Tên chiến dịch không được để trống.")
@@ -182,6 +182,59 @@ class CampaignService:
             art = self.store.add_artifact(s, campaign_id=cid, kind="video", data=data, ext=ext,
                                           meta={"filename": safe, "size": len(data), "source": "motion_upload"})
             return self._artifact_dict(art)
+
+    def upload_segment_clip(self, cid: str, element_key: str, filename: str, data: bytes) -> dict[str, Any]:
+        """Tải clip thật (quay bằng điện thoại/studio) gán thẳng vào một đoạn clip + tự trích frame cuối để nối đoạn AI kế tiếp."""
+        ext = Path(filename or "").suffix.lower()
+        if ext not in VIDEO_EXT:
+            raise CampaignError("Chỉ nhận video mp4/mov/webm.")
+        if not data:
+            raise CampaignError("File video rỗng.")
+        if len(data) > MAX_VIDEO_UPLOAD_BYTES:
+            raise CampaignError("Video vượt giới hạn 150MB.")
+        sd = self._step("clip")
+        safe = re.sub(r"[^\w.\- ]", "_", Path(filename).name)[:120]
+        from .executors import common
+        from .fingerprint import make_fingerprint
+        with self.session() as s:
+            self._campaign(s, cid)
+            self._check_element(s, cid, sd, element_key)
+            parts, blockers, _ = self.engine.current_parts(s, cid, sd, element_key, "draft")
+            fp = make_fingerprint(parts) if not blockers else ""
+            meta: dict[str, Any] = {"filename": safe, "size": len(data), "source": "manual_upload", "shot": element_key}
+            art = self.store.add_artifact(
+                s, campaign_id=cid, kind="video", data=data, ext=ext,
+                step_key="clip", element_key=element_key, fingerprint=fp, parts=parts if fp else None, meta=meta,
+            )
+            # Trích frame cuối ngay lập tức để đoạn AI tiếp theo có thể nối khung liền mạch
+            try:
+                vid_path = self.store.abs_path(art)
+                tmp_dir = self.store.campaign_dir(cid) / "tmp"
+                frame_bytes = common.extract_last_frame_bytes(vid_path, tmp_dir)
+                lf_art = self.store.add_artifact(
+                    s, campaign_id=cid, kind="image", data=frame_bytes, ext="jpg",
+                    step_key="clip", element_key=element_key,
+                    meta={"role": "last_frame", "source_shot": element_key, "source": "manual_upload"},
+                    parent_ids=[art.id],
+                )
+                meta["last_frame_artifact_id"] = lf_art.id
+                art.meta_json = json.dumps(meta, ensure_ascii=False)
+            except Exception:  # noqa: BLE001
+                pass
+            self.store.select(s, cid, "clip", element_key, art.id)
+            self.store.step_row(s, cid, "clip", element_key, create=True).pinned = True
+            return self._artifact_dict(art)
+
+    def clear_input_files(self, cid: str, step_key: str) -> None:
+        """Gỡ ảnh đầu vào của bước input_files (vd. gỡ ảnh nhân vật khi quay lại chế độ Chỉ sản phẩm)."""
+        sd = self._step(step_key)
+        if sd.kind != "input_files":
+            raise CampaignError(f"Bước '{step_key}' không phải bước chọn ảnh đầu vào.")
+        with self.session() as s:
+            self._campaign(s, cid)
+            row = self.store.step_row(s, cid, step_key, "")
+            if row is not None:
+                row.selected_artifact_id = None
 
     def set_input_files(self, cid: str, step_key: str, items: list[dict[str, Any]]) -> dict[str, Any]:
         """items = [{"artifact_id":..., "role":...}] theo THỨ TỰ (thứ tự là một phần của đầu vào)."""
@@ -405,37 +458,39 @@ class CampaignService:
             note = gate.note if gate is not None and gate.state == "rejected" else ""
             return build(self.prompts, {**params, "_tier": tier}, refs, note)
 
-    # ── gợi ý điền form ──────────────────────────────────────────────────────
-    def suggest_params(self, cid: str, step_key: str) -> dict[str, Any]:
-        """Gemini đọc ảnh áo + hồ sơ áo (+ format đã chọn) và gợi ý giá trị cho form Brief / Các cảnh & phong cách. Không lưu gì."""
-        from .executors import suggest
-        if step_key not in suggest.SPECS:
-            raise CampaignError(f"Bước '{step_key}' chưa có gợi ý tự động.")
+    # ── AI đọc ảnh sản phẩm & gợi ý chiến lược ──────────────────────────────
+    def analyze_product(self, cid: str) -> dict[str, Any]:
+        """AI xem 1–5 ảnh sản phẩm thật (bất kỳ ngành hàng nào) và tự gợi ý tên SP, ngành, USP, nỗi đau, khách hàng."""
+        from .executors import script as script_exec
         with self.session() as s:
             self._campaign(s, cid)
-            bundle = self.store.selected(s, cid, "garment_source")
+            bundle = self.store.selected(s, cid, "product_assets")
             paths: list[str] = []
             for m in (ArtifactStore.meta(bundle).get("members", []) if bundle else []):
                 art = s.get(Artifact, m.get("artifact_id"))
                 if art is not None and self.store.abs_path(art).is_file():
                     paths.append(str(self.store.abs_path(art)))
             if not paths:
-                raise CampaignError("Chưa có ảnh sản phẩm để Gemini xem. Hãy tải ảnh áo ở khối 1 trước.")
-            fs = self.store.selected(s, cid, "fact_sheet")
-            garment = self.store.load_json(fs) if fs is not None else {}
-            brief = self.engine.get_params(s, cid, "brief")
-            fmt = self.engine.get_params(s, cid, "format")
-            existing = {k: v for k, v in self.engine.get_params(s, cid, step_key).items() if v not in (None, "", [])}
-            if step_key == "scene_set":
-                existing.update({k: v for k, v in self.engine.get_params(s, cid, "style").items() if v not in (None, "")})
-        out = suggest.suggest(self.prompts, step_key, garment=garment, brief=brief, existing=existing, image_paths=paths, format_params=fmt)
-        out["used_fact_sheet"] = bool(garment)
+                raise CampaignError("Chưa có ảnh sản phẩm để AI phân tích. Hãy tải ít nhất 1 ảnh sản phẩm ở Bước 1 trước.")
+            existing = {k: v for k, v in self.engine.get_params(s, cid, "strategy").items() if v not in (None, "", [])}
+        out = script_exec.analyze_product(self.prompts, paths, existing)
+        out["image_count"] = len(paths)
         return out
+
+    def suggest_params(self, cid: str, step_key: str) -> dict[str, Any]:
+        if step_key == "strategy":
+            return self.analyze_product(cid)
+        raise CampaignError(f"Bước '{step_key}' chưa có gợi ý tự động.")
 
     @staticmethod
     def list_formats() -> list[dict[str, Any]]:
         from . import formats
         return formats.list_formats()
+
+    @staticmethod
+    def list_presets() -> dict[str, Any]:
+        from . import formats
+        return formats.list_presets()
 
     # ── kế hoạch / chạy ──────────────────────────────────────────────────────
     def _check_elements(self, cid: str, target: str | None, elements: list[str] | None) -> None:

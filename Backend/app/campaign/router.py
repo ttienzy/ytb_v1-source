@@ -11,7 +11,7 @@ from .prompts import PromptError
 from .runner import AlreadyRunning, ConfirmRequired, OverBudget
 from .service import CampaignError, get_service
 
-router = APIRouter(prefix="/api/campaigns", tags=["Campaigns (AI Workflow v2)"])
+router = APIRouter(prefix="/api/campaigns", tags=["Campaigns (AI Ads v4)"])
 
 
 def ensure_campaign_tables() -> None:
@@ -21,7 +21,7 @@ def ensure_campaign_tables() -> None:
 # ── schema ────────────────────────────────────────────────────────────────────
 class CampaignCreate(BaseModel):
     name: str
-    niche: str = "fashion"
+    niche: str = "general"
     platform: str = "tiktok"
     credit_cap: Optional[int] = Field(default=None, ge=0)
 
@@ -138,13 +138,19 @@ def meta():
     svc = get_service()
     return {"executors": sorted(svc.runner.executors), "gated_steps": sorted(s.key for s in graph.STEPS if s.gate),
             "steps": [s.key for s in graph.STEPS], "blocks": [{"block": n, "title": t} for n, t in graph.BLOCKS.items()],
-            "features": ["exports", "formats", "v3", "v4", "hook_variants", "direct_look", "motion_clone"]}
+            "features": ["exports", "formats", "v4", "sequential_chain", "product_only", "hook_variants", "hybrid_upload"]}
 
 
 @router.get("/formats")
 def list_formats():
-    """Các format quảng cáo có sẵn (dữ liệu trong app/campaign/formats/*.json)."""
+    """Các góc quảng cáo (ad angles) đa ngành."""
     return {"formats": get_service().list_formats()}
+
+
+@router.get("/presets")
+def list_presets():
+    """Toàn bộ preset v4: góc quảng cáo, gói thời lượng (15s mặc định + nối tuần tự), danh mục ngành hàng."""
+    return get_service().list_presets()
 
 
 # ── prompt (đặt trước /{campaign_id} để không bị bắt nhầm) ───────────────────────
@@ -283,6 +289,23 @@ def list_artifacts(campaign_id: str, step_key: Optional[str] = None, element_key
 @router.post("/{campaign_id}/steps/{step_key}/input")
 def set_input(campaign_id: str, step_key: str, body: InputFilesBody):
     return _call(get_service().set_input_files, campaign_id, step_key, [f.model_dump() for f in body.files])
+
+
+@router.delete("/{campaign_id}/steps/{step_key}/input")
+def clear_input(campaign_id: str, step_key: str):
+    _call(get_service().clear_input_files, campaign_id, step_key)
+    return {"ok": True}
+
+
+@router.post("/{campaign_id}/analyze-product")
+def analyze_product(campaign_id: str):
+    return _call(get_service().analyze_product, campaign_id)
+
+
+@router.post("/{campaign_id}/clips/{element_key}/upload")
+async def upload_segment_clip(campaign_id: str, element_key: str, file: UploadFile = File(...)):
+    data = await file.read()
+    return _call(get_service().upload_segment_clip, campaign_id, element_key, file.filename or "", data)
 
 
 @router.post("/{campaign_id}/steps/{step_key}/select")

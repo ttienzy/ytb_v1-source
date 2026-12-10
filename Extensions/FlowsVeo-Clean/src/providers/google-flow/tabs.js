@@ -114,7 +114,7 @@ export async function ensureProjectTab(targetProjectId, { flowOnly = false } = {
 
   const destinationUrl = flowOnly
     ? `https://flow.google.com${accountPrefix}/project/${encodeURIComponent(targetProjectId)}`
-    : `${targetOrigin}/project/${targetProjectId}`;
+    : `${targetOrigin}${accountPrefix}/project/${encodeURIComponent(targetProjectId)}`;
 
   // ĐẶC BIỆT: Để TRÁNH XUNG ĐỘT với video đang chạy trên tab khác:
   // Nếu chosenTab đang mở một project khác (/project/...), KHÔNG ghi đè URL của tab đó
