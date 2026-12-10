@@ -22,6 +22,7 @@ API nội bộ của Muse không có phiên bản, có thể đổi bất cứ l
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -43,6 +44,14 @@ MUSE_BASE = "https://muse.ai"
 GATEWAY_HOST = "hatch.metaaivm.com"
 IMPERSONATE = "chrome"
 SERVICE_IDS = {"daemon": 0, "sentinel": 1, "vault": 2, "authd": 3, "ssh_access": 4, "yolk": 5}
+RETRYABLE_WS_STATUS = (502, 503, 504)
+TOKEN_CACHE_TTL = 600  # 10 phút: tránh spam auth/check + api/session + hatch/token mỗi lượt gửi
+_WS_STATUS_RE = re.compile(r"Refused WebSocket upgrade:\s*(\d{3})|HTTP(?:/\d(?:\.\d)?)?\s+(\d{3})", re.I)
+_TOKEN_QS_RE = re.compile(r"(auth_token=)[^&\s\"']+", re.I)
+_CACHE_LOCK = threading.Lock()
+_BOOTSTRAP_CACHE: dict[str, dict[str, Any]] = {}
+_BOOTSTRAP_LOCKS: dict[str, threading.Lock] = {}
+_BOOTSTRAP_HTTP = threading.local()
 DEFAULT_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"
@@ -254,12 +263,161 @@ def merge_cookies(cookies: str, response: Any) -> str:
     return "; ".join(f"{k}={v}" for k, v in jar.items())
 
 
+def _cache_key(cookies: str) -> str:
+    """Khóa cache theo băm SHA-256 của hatch_sess (không lưu cookie gốc làm khóa)."""
+    m = re.search(r"(?:^|;\s*)hatch_sess=([^;]+)", cookies or "")
+    raw = m.group(1).strip() if m else (cookies or "")
+    return hashlib.sha256(raw.encode("utf-8", "ignore")).hexdigest()
+
+
+def _bootstrap_lock(key: str) -> threading.Lock:
+    """Khóa singleflight theo tài khoản: nhiều Side Chat cùng lúc chỉ chạy cold bootstrap đúng 1 lần."""
+    with _CACHE_LOCK:
+        lk = _BOOTSTRAP_LOCKS.get(key)
+        if lk is None:
+            lk = _BOOTSTRAP_LOCKS[key] = threading.Lock()
+        return lk
+
+
+def clear_bootstrap_cache(cookies: Optional[str] = None) -> None:
+    """Xóa cache token/vm_id (một tài khoản hoặc toàn bộ)."""
+    with _CACHE_LOCK:
+        if cookies is None:
+            _BOOTSTRAP_CACHE.clear()
+        else:
+            _BOOTSTRAP_CACHE.pop(_cache_key(cookies), None)
+
+
+def _clear_bootstrap_cache_if_matches(cookies: str, stale_token: Optional[str]) -> None:
+    """Chỉ xóa cache nếu vẫn giữ đúng token cũ (tránh xóa nhầm token mới luồng khác vừa nạp)."""
+    key = _cache_key(cookies)
+    with _CACHE_LOCK:
+        entry = _BOOTSTRAP_CACHE.get(key)
+        if entry and (stale_token is None or entry.get("hatch_token") == stale_token):
+            _BOOTSTRAP_CACHE.pop(key, None)
+
+
+@contextlib.contextmanager
+def _http_bootstrap_session():
+    """Giữ chung 1 phiên HTTPS keep-alive qua auth/check -> api/session -> hatch/token (bỏ 2 lần bắt tay TLS)."""
+    existing = getattr(_BOOTSTRAP_HTTP, "session", None)
+    if existing is not None:
+        yield existing
+        return
+    session_cls = getattr(rq, "Session", None)
+    if session_cls is None:
+        yield None
+        return
+    sess = session_cls(impersonate=IMPERSONATE)
+    _BOOTSTRAP_HTTP.session = sess
+    try:
+        yield sess
+    finally:
+        _BOOTSTRAP_HTTP.session = None
+        try:
+            sess.close()
+        except Exception:
+            pass
+
+
+def _http_post(url: str, **kwargs: Any) -> Any:
+    sess = getattr(_BOOTSTRAP_HTTP, "session", None)
+    if sess is not None:
+        try:
+            sess.cookies.clear()
+        except Exception:
+            pass
+        return sess.post(url, **kwargs)
+    return rq.post(url, impersonate=IMPERSONATE, **kwargs)
+
+
+def _http_get(url: str, **kwargs: Any) -> Any:
+    sess = getattr(_BOOTSTRAP_HTTP, "session", None)
+    if sess is not None:
+        try:
+            sess.cookies.clear()
+        except Exception:
+            pass
+        return sess.get(url, **kwargs)
+    return rq.get(url, impersonate=IMPERSONATE, **kwargs)
+
+
+def _get_cached_bootstrap(cookies: str) -> Optional[dict[str, Any]]:
+    key = _cache_key(cookies)
+    with _CACHE_LOCK:
+        entry = _BOOTSTRAP_CACHE.get(key)
+        if not entry:
+            return None
+        if time.monotonic() >= entry.get("expires_at", 0):
+            _BOOTSTRAP_CACHE.pop(key, None)
+            return None
+        return dict(entry)
+
+
+def _jwt_ttl(token: str, default_ttl: float = TOKEN_CACHE_TTL) -> float:
+    """Đọc hạn `exp` nếu token là JWT để không cache quá thời hạn thật."""
+    try:
+        parts = token.split(".")
+        if len(parts) != 3:
+            return default_ttl
+        padded = parts[1] + "=" * (-len(parts[1]) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded))
+        exp = float(payload.get("exp") or 0)
+        if exp > 0:
+            rem = exp - time.time() - 60.0
+            if rem <= 0:
+                return 0.0
+            return min(default_ttl, rem)
+    except Exception:
+        pass
+    return default_ttl
+
+
+def _set_cached_bootstrap(
+    cookies: str,
+    *,
+    viewer_id: str,
+    access_token: str,
+    vm_id: str,
+    token: str,
+    merged_cookies: str,
+) -> None:
+    ttl = _jwt_ttl(token, TOKEN_CACHE_TTL)
+    if ttl <= 0:
+        return
+    entry = {
+        "viewer_id": viewer_id,
+        "access_token": access_token,
+        "vm_id": vm_id,
+        "hatch_token": token,
+        "cookies": merged_cookies,
+        "expires_at": time.monotonic() + ttl,
+    }
+    with _CACHE_LOCK:
+        _BOOTSTRAP_CACHE[_cache_key(cookies)] = entry
+        if merged_cookies and merged_cookies != cookies:
+            _BOOTSTRAP_CACHE[_cache_key(merged_cookies)] = entry
+
+
+def _sanitize_error(text: str) -> str:
+    cleaned = _TOKEN_QS_RE.sub(r"\1***", str(text or ""))
+    cleaned = re.sub(r"\s*See https://curl\.se/\S+.*$", "", cleaned, flags=re.I)
+    return cleaned.strip()[:260]
+
+
 def auth_check(cookies: str, ua: str = "") -> dict[str, Any]:
     """POST /api/auth/check -> {ok, access_token, viewer_id, …, "_cookies": cookie đã gộp}.
 
-    Lỗi phiên -> MuseAuthError. Không ghi access_token ra log.
+    Lỗi phiên (401/403/ok=False) -> MuseAuthError. Lỗi 429/5xx -> MuseGatewayError (không đánh dấu hết phiên oan).
     """
-    r = rq.post(MUSE_BASE + "/api/auth/check", headers=_web_headers(cookies, ua), data=b"", impersonate=IMPERSONATE, timeout=20)
+    try:
+        r = _http_post(MUSE_BASE + "/api/auth/check", headers=_web_headers(cookies, ua), data=b"", timeout=20)
+    except Exception as exc:
+        raise MuseGatewayError(-1, f"Lỗi mạng khi xác thực Muse: {_sanitize_error(exc)}")
+    if r.status_code == 429:
+        raise MuseGatewayError(429, "Muse đang giới hạn tần suất (auth/check HTTP 429) — đợi 1–2 phút rồi thử lại.")
+    if r.status_code >= 500:
+        raise MuseGatewayError(r.status_code, f"Muse tạm lỗi máy chủ (auth/check HTTP {r.status_code}). Thử lại sau ít phút.")
     data: dict[str, Any] = {}
     try:
         data = r.json()
@@ -288,11 +446,13 @@ def _clean_error_text(text: str, status_code: int) -> str:
 
 def session_info(cookies: str, ua: str = "") -> dict[str, Any]:
     try:
-        r = rq.get(MUSE_BASE + "/api/session?vm_state=live", headers=_web_headers(cookies, ua), impersonate=IMPERSONATE, timeout=20)
+        r = _http_get(MUSE_BASE + "/api/session?vm_state=live", headers=_web_headers(cookies, ua), timeout=20)
     except Exception as exc:
-        raise MuseGatewayError(-1, f"Lỗi mạng khi kết nối api/session: {exc}")
+        raise MuseGatewayError(-1, f"Lỗi mạng khi kết nối api/session: {_sanitize_error(exc)}")
     if r.status_code in (401, 403):
         raise MuseAuthError(f"api/session HTTP {r.status_code}: cookie hết hạn.")
+    if r.status_code == 429:
+        raise MuseGatewayError(429, "Muse đang giới hạn tần suất (api/session HTTP 429) — đợi 1–2 phút rồi thử lại.")
     try:
         return r.json()
     except ValueError:
@@ -301,36 +461,49 @@ def session_info(cookies: str, ua: str = "") -> dict[str, Any]:
 
 
 def wake_vm(cookies: str, ua: str, access_token: str, vm_id: str) -> None:
-    rq.post(
+    _http_post(
         MUSE_BASE + "/api/hatch/vm/wake",
         headers=_web_headers(cookies, ua, access_token),
         json={"vm_id": vm_id, "retry_count": 0, "connect_attempt_id": str(uuid.uuid4())},
-        impersonate=IMPERSONATE,
         timeout=20,
     )
 
 
 def resolve_vm(cookies: str, ua: str, access_token: str, wait_seconds: float = 90) -> str:
-    """vm_id của tài khoản; đánh thức VM nếu đang ngủ / khởi động lại."""
+    """vm_id của tài khoản; chỉ chờ đánh thức khi VM thực sự đang ngủ/khởi động (tránh treo 90s với vm_state=UNKNOWN)."""
     deadline = time.time() + wait_seconds
     woke = False
+    known_vm_id: Optional[str] = None
     last: dict[str, Any] = {}
     last_err: Optional[Exception] = None
+    attempt = 0
+    backoff_steps = (3.0, 5.0, 8.0, 12.0)
     while True:
         try:
             last = session_info(cookies, ua)
             last_err = None
         except MuseGatewayError as exc:
             last_err = exc
-            # Các mã 5xx (500, 502, 503, 504) hoặc lỗi socket (-1) là tạm thời trong khi VM khởi động/ngủ
-            if time.time() >= deadline or exc.status not in (-1, 500, 502, 503, 504):
+            # Các mã 5xx (500, 502, 503, 504) hoặc lỗi socket (-1) là tạm thời trong khi VM khởi động/ngủ.
+            # HTTP 429 thoát ngay — không lặp tiếp gây nặng thêm rate limit.
+            if exc.status not in (-1, 500, 502, 503, 504):
                 raise
-            time.sleep(3)
+            if time.time() >= deadline:
+                if known_vm_id:
+                    return known_vm_id
+                raise
+            delay = backoff_steps[min(attempt, len(backoff_steps) - 1)]
+            attempt += 1
+            time.sleep(min(delay, max(0.1, deadline - time.time())))
             continue
 
-        vm_id = last.get("vm_id")
+        vm_id = last.get("vm_id") or known_vm_id
+        if vm_id:
+            known_vm_id = vm_id
         state = str(last.get("vm_state") or "").upper()
-        if vm_id and state in ("", "RUNNING"):
+        # Meta hiện thường trả vm_state="UNKNOWN" ngay cả khi VM đã sẵn sàng.
+        # Không lặp chờ 90s cho "UNKNOWN" — kết nối thẳng; nếu VM thực sự đang ngủ, _open_websocket sẽ gọi wake_vm + retry.
+        if vm_id and state in ("", "RUNNING", "UNKNOWN"):
             return vm_id
         if vm_id and not woke:
             try:
@@ -344,28 +517,152 @@ def resolve_vm(cookies: str, ua: str, access_token: str, wait_seconds: float = 9
             if last_err:
                 raise last_err
             raise MuseGatewayError(-1, f"VM Muse chưa sẵn sàng: {json.dumps(last)[:200]}")
-        time.sleep(3)
+        delay = backoff_steps[min(attempt, len(backoff_steps) - 1)]
+        attempt += 1
+        time.sleep(min(delay, max(0.1, deadline - time.time())))
 
 
 def hatch_token(cookies: str, ua: str, access_token: str, vm_id: str) -> str:
     try:
-        r = rq.post(
+        r = _http_post(
             MUSE_BASE + "/api/hatch/token",
             headers=_web_headers(cookies, ua, access_token),
             json={"vmAddress": f"wss://{vm_id}.metaaivm.com/", "vmName": vm_id},
-            impersonate=IMPERSONATE,
             timeout=20,
         )
     except Exception as exc:
-        raise MuseGatewayError(-1, f"Lỗi mạng khi lấy hatch token: {exc}")
+        raise MuseGatewayError(-1, f"Lỗi mạng khi lấy hatch token: {_sanitize_error(exc)}")
+    if r.status_code == 429:
+        raise MuseGatewayError(429, "Muse đang giới hạn tần suất (hatch/token HTTP 429) — đợi 1–2 phút rồi thử lại.")
+    if r.status_code >= 500:
+        clean_err = _clean_error_text(r.text, r.status_code)
+        raise MuseGatewayError(r.status_code, f"Muse tạm lỗi máy chủ (hatch/token HTTP {r.status_code}): {clean_err}")
     try:
         tok = r.json().get("token")
     except ValueError:
         tok = None
-    if r.status_code != 200 or not tok:
+    if r.status_code in (401, 403):
         clean_err = _clean_error_text(r.text, r.status_code)
         raise MuseAuthError(f"hatch/token HTTP {r.status_code}: {clean_err}")
+    if r.status_code != 200 or not tok:
+        clean_err = _clean_error_text(r.text, r.status_code)
+        raise MuseGatewayError(r.status_code, f"hatch/token HTTP {r.status_code}: {clean_err}")
     return tok
+
+
+def _extract_ws_status(exc: Exception, captured_status: Optional[int] = None) -> Optional[int]:
+    if captured_status is not None:
+        return captured_status
+    m = _WS_STATUS_RE.search(str(exc))
+    if not m:
+        return None
+    raw = m.group(1) or m.group(2)
+    return int(raw) if raw and raw.isdigit() else None
+
+
+def _parse_retry_after(raw: Optional[str]) -> Optional[float]:
+    if not raw:
+        return None
+    try:
+        val = float(raw.strip())
+        return val if val > 0 else None
+    except ValueError:
+        return None
+
+
+def _open_websocket(
+    url: str,
+    ua: str,
+    connect_timeout: float,
+    *,
+    on_wake: Optional[Callable[[], None]] = None,
+) -> WebSocket:
+    """Mở WebSocket tới hatch.metaaivm.com có backoff cho 502/503/504 và 429, không lộ lỗi curl thô."""
+    try:
+        from curl_cffi.const import CurlOpt
+        header_opt = CurlOpt.HEADERFUNCTION
+    except Exception:
+        header_opt = None
+
+    woke = False
+    retry_429_used = False
+    retry_5xx_delays = (2.0, 4.0, 6.0, 8.0, 10.0)
+    attempt_5xx = 0
+
+    while True:
+        captured: dict[str, Any] = {"status": None, "retry_after": None}
+
+        def _on_header(line: bytes) -> int:
+            try:
+                text = line.decode("latin-1", "ignore").strip()
+                if text.upper().startswith("HTTP/"):
+                    parts = text.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        captured["status"] = int(parts[1])
+                elif ":" in text:
+                    k, v = text.split(":", 1)
+                    if k.strip().lower() == "retry-after":
+                        captured["retry_after"] = v.strip()
+            except Exception:
+                pass
+            return len(line)
+
+        ws = WebSocket()
+        kwargs: dict[str, Any] = {
+            "impersonate": IMPERSONATE,
+            "timeout": connect_timeout,
+            "verify": True,  # mặc định của curl_cffi WebSocket là KHÔNG kiểm chứng chỉ
+            "headers": {"Origin": MUSE_BASE, "User-Agent": ua},
+        }
+        if header_opt is not None:
+            kwargs["curl_options"] = {header_opt: _on_header}
+
+        try:
+            try:
+                ws.connect(url, **kwargs)
+            except TypeError:
+                kwargs.pop("curl_options", None)
+                ws.connect(url, **kwargs)
+            return ws
+        except Exception as exc:
+            try:
+                ws.close()
+            except Exception:
+                pass
+            status = _extract_ws_status(exc, captured["status"])
+            if status in (401, 403):
+                raise MuseAuthError(f"Gateway Muse từ chối phiên kết nối (HTTP {status}). Hãy đăng nhập lại tài khoản.") from None
+            if status == 429:
+                if not retry_429_used:
+                    retry_429_used = True
+                    wait = _parse_retry_after(captured["retry_after"]) or 5.0
+                    time.sleep(min(15.0, max(3.0, wait)))
+                    continue
+                raise MuseGatewayError(
+                    429,
+                    "Gateway Muse đang giới hạn tần suất (HTTP 429 — quá nhiều kết nối từ IP hoặc tài khoản này). "
+                    "Đợi 1–2 phút rồi thử lại, và đóng bớt tab muse.ai nếu đang mở.",
+                ) from None
+            if status in RETRYABLE_WS_STATUS:
+                if attempt_5xx < len(retry_5xx_delays):
+                    if not woke and on_wake is not None:
+                        woke = True
+                        try:
+                            on_wake()
+                        except Exception:
+                            pass
+                    time.sleep(retry_5xx_delays[attempt_5xx])
+                    attempt_5xx += 1
+                    continue
+                raise MuseGatewayError(
+                    status,
+                    f"Gateway Muse tạm không khả dụng (HTTP {status} — VM đang khởi động lại). Thử lại sau ít phút.",
+                ) from None
+            if status is not None and status >= 300:
+                raise MuseGatewayError(status, f"Gateway Muse từ chối kết nối WebSocket (HTTP {status}).") from None
+            if "timeout" in type(exc).__name__.lower() or "timed out" in str(exc).lower():
+                raise MuseGatewayError(-1, "Hết thời gian mở kết nối WebSocket tới gateway Muse.") from None
+            raise MuseGatewayError(-1, f"Không mở được kết nối WebSocket tới Muse: {_sanitize_error(exc)}") from None
 
 
 # --------------------------------------------------------------------------- gateway
@@ -399,40 +696,97 @@ class MuseGateway:
     Chỉ một luồng được đọc frame tại một thời điểm (đọc song song làm lệch nonce Noise).
     """
 
-    def __init__(self, cookies: str, ua: str = "", vm_id: Optional[str] = None, connect_timeout: float = 25):
+    def __init__(
+        self,
+        cookies: str,
+        ua: str = "",
+        vm_id: Optional[str] = None,
+        connect_timeout: float = 25,
+        *,
+        use_cache: bool = True,
+    ):
         if "hatch_sess=" not in cookies:
             raise MuseAuthError("Cookie Muse thiếu hatch_sess — hãy đăng nhập lại tài khoản.")
         self.cookies = cookies
         self.ua = ua or DEFAULT_UA
-        auth = auth_check(cookies, self.ua)
-        self.cookies = cookies = auth.get("_cookies") or cookies  # lưu lại nếu máy chủ xoay vòng cookie
-        self.viewer_id = str(auth.get("viewer_id") or "")
-        access_token = auth["access_token"]
-        self.vm_id = vm_id or resolve_vm(cookies, self.ua, access_token)
-        token = hatch_token(cookies, self.ua, access_token, self.vm_id)
-
-        url = f"wss://{GATEWAY_HOST}/v1/noise?vm_id={self.vm_id}&auth_token={urllib.parse.quote(token, safe='')}&app_id=hatch-web"
-        self.ws = WebSocket()
         self._lock_send = threading.Lock()
         self._lock_recv = threading.Lock()
         self._chunks: dict[int, dict[int, bytes]] = {}
         self._stream = 1
-        try:
-            self.ws.connect(
-                url,
-                impersonate=IMPERSONATE,
-                timeout=connect_timeout,
-                verify=True,  # mặc định của curl_cffi WebSocket là KHÔNG kiểm chứng chỉ
-                headers={"Origin": MUSE_BASE, "User-Agent": self.ua},
+        self.ws: Any = None
+
+        can_cache = use_cache and vm_id is None
+        key = _cache_key(cookies)
+        for attempt in range(2):
+            cached = _get_cached_bootstrap(cookies) if can_cache else None
+            used_cache = cached is not None
+            if used_cache:
+                self.cookies = cached["cookies"] or cookies
+                self.viewer_id = cached["viewer_id"]
+                access_token = cached["access_token"]
+                self.vm_id = cached["vm_id"]
+                token = cached["hatch_token"]
+            else:
+                # Singleflight theo tài khoản: các luồng mở song song lúc cache nguội chỉ bootstrap 1 lần
+                with _bootstrap_lock(key):
+                    cached = _get_cached_bootstrap(cookies) if can_cache else None
+                    if cached is not None:
+                        used_cache = True
+                        self.cookies = cached["cookies"] or cookies
+                        self.viewer_id = cached["viewer_id"]
+                        access_token = cached["access_token"]
+                        self.vm_id = cached["vm_id"]
+                        token = cached["hatch_token"]
+                    else:
+                        with _http_bootstrap_session():
+                            auth = auth_check(cookies, self.ua)
+                            self.cookies = auth.get("_cookies") or cookies  # lưu lại nếu máy chủ xoay vòng cookie
+                            self.viewer_id = str(auth.get("viewer_id") or "")
+                            access_token = auth["access_token"]
+                            self.vm_id = vm_id or resolve_vm(self.cookies, self.ua, access_token)
+                            token = hatch_token(self.cookies, self.ua, access_token, self.vm_id)
+                        if use_cache:
+                            _set_cached_bootstrap(
+                                cookies,
+                                viewer_id=self.viewer_id,
+                                access_token=access_token,
+                                vm_id=self.vm_id,
+                                token=token,
+                                merged_cookies=self.cookies,
+                            )
+
+            url = (
+                f"wss://{GATEWAY_HOST}/v1/noise?vm_id={self.vm_id}"
+                f"&auth_token={urllib.parse.quote(token, safe='')}&app_id=hatch-web"
             )
-            self.noise = NoiseXX(initiator=True)
-            self.ws.send_bytes(self.noise.write_message(b""), timeout=connect_timeout)
-            m2, _ = self.ws.recv(timeout=connect_timeout)
-            self.noise.read_message(bytes(m2))
-            self.ws.send_bytes(self.noise.write_message(b""), timeout=connect_timeout)
-        except BaseException:
-            self.close()
-            raise
+            try:
+                self.ws = _open_websocket(
+                    url,
+                    self.ua,
+                    connect_timeout,
+                    on_wake=lambda c=self.cookies, u=self.ua, a=access_token, v=self.vm_id: wake_vm(c, u, a, v),
+                )
+                self.noise = NoiseXX(initiator=True)
+                self.ws.send_bytes(self.noise.write_message(b""), timeout=connect_timeout)
+                m2, _ = self.ws.recv(timeout=connect_timeout)
+                self.noise.read_message(bytes(m2))
+                self.ws.send_bytes(self.noise.write_message(b""), timeout=connect_timeout)
+                return
+            except MuseAuthError:
+                self.close()
+                _clear_bootstrap_cache_if_matches(cookies, token)
+                if used_cache and attempt == 0:
+                    continue
+                raise
+            except MuseGatewayError as exc:
+                self.close()
+                if used_cache and attempt == 0 and exc.status in (400, 404, 410):
+                    _clear_bootstrap_cache_if_matches(cookies, token)
+                    continue
+                raise
+            except BaseException:
+                self.close()
+                raise
 
     # ---- vào / ra
     def __enter__(self) -> "MuseGateway":
@@ -565,20 +919,28 @@ class MuseGateway:
         return d.get("result", d) if isinstance(d, dict) else d
 
     def download(self, ref: Any, dest: str, timeout: float = 600) -> int:
-        """Tải một file trong sandbox của agent về `dest` (ghi .part rồi đổi tên). Trả số byte."""
+        """Tải một file trong sandbox của agent về `dest` (ghi .part rồi đổi tên; tự dọn .part nếu lỗi). Trả số byte."""
         route = {"http": "GET", "path": media_path(ref)}
         tmp = dest + ".part"
         written = 0
-        with open(tmp, "wb") as fh:
+        try:
+            with open(tmp, "wb") as fh:
 
-            def sink(data: bytes) -> None:
-                nonlocal written
-                fh.write(data)
-                written += len(data)
+                def sink(data: bytes) -> None:
+                    nonlocal written
+                    fh.write(data)
+                    written += len(data)
 
-            self.request("media.raw", timeout=timeout, route=route, sink=sink)
-        os.replace(tmp, dest)
-        return written
+                self.request("media.raw", timeout=timeout, route=route, sink=sink)
+            os.replace(tmp, dest)
+            return written
+        except BaseException:
+            try:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
     # ---- chat
     def history(self, session_id: Optional[str] = None, limit: int = 20) -> list[dict]:
@@ -587,6 +949,20 @@ class MuseGateway:
             q["session_id"] = session_id
         evs = self.call_json("chat.history", query=q).get("chat_events", [])
         return sorted(evs, key=lambda e: e.get("seq") or 0)
+
+    def session_status(self, session_id: Optional[str]) -> Optional[str]:
+        """Trạng thái chạy hiện tại của một Side Chat từ `sessions.list` ('running' | 'completed' | ...), None nếu không rõ."""
+        if not session_id:
+            return None
+        try:
+            rows = self.call_json("sessions.list", timeout=10).get("sessions", [])
+        except Exception:
+            return None
+        for row in rows:
+            if row.get("session_id") == session_id:
+                st = str(row.get("status") or "").strip().lower()
+                return st or None
+        return None
 
     def start_session(self, title: Optional[str] = None) -> str:
         res = self.call_json(
@@ -690,8 +1066,18 @@ def node_id_for(viewer_id: str) -> str:
 
 _MIME = {
     ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".gif": "image/gif",
-    ".heic": "image/heic", ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".pdf": "application/pdf",
+    ".heic": "image/heic", ".bmp": "image/bmp", ".avif": "image/avif",
+    ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".mkv": "video/x-matroska",
+    ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".m4a": "audio/mp4",
+    ".aac": "audio/aac", ".flac": "audio/flac", ".opus": "audio/opus",
+    ".pdf": "application/pdf", ".md": "text/markdown", ".txt": "text/plain", ".json": "application/json",
+    ".csv": "text/csv", ".srt": "application/x-subrip", ".zip": "application/zip", ".html": "text/html",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 }
+
+_WIDGET_TAG_RE = re.compile(r"\[{1,2}hatch_widget:[^\]\s]+\]{1,2}")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
 
 
 def guess_mime(name: str) -> str:
@@ -716,9 +1102,101 @@ def _payload(ev: dict) -> dict:
     return p if isinstance(p, dict) else {}
 
 
+def _plain_text(s: Any) -> str:
+    """Bỏ ký tự cô lập Unicode (U+2068/U+2069) và thẻ widget nội bộ của Muse."""
+    if not isinstance(s, str):
+        return ""
+    cleaned = s.replace("\u2068", "").replace("\u2069", "")
+    cleaned = _WIDGET_TAG_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
 def event_text(ev: dict) -> str:
     p = _payload(ev)
-    return p.get("display_text") or p.get("content") or ""
+    return _plain_text(p.get("display_text") or p.get("content") or "")
+
+
+def event_options(ev: dict) -> list[str]:
+    """Các nút gợi ý chọn nhanh (`payload.widgets[]`, kind='option') mà Muse đính kèm vào câu trả lời."""
+    p = _payload(ev)
+    out: list[str] = []
+    for w in p.get("widgets") or []:
+        if not isinstance(w, dict) or w.get("kind") != "option":
+            continue
+        for opt in (w.get("data") or {}).get("options") or []:
+            if isinstance(opt, str):
+                t = _plain_text(opt)
+                if t and t not in out:
+                    out.append(t)
+    return out
+
+
+def _safe_http_url(url: Any) -> Optional[str]:
+    if not isinstance(url, str):
+        return None
+    u = url.strip()
+    if u.startswith(("https://", "http://")):
+        return u
+    return None
+
+
+def event_card(ev: dict) -> Optional[dict]:
+    """Trích thẻ hiển thị (liên kết ngoài, Space build, browser_task…) từ `delta.presentation` không có file sandbox."""
+    if ev.get("event_name") != "delta.presentation":
+        return None
+    p = _payload(ev)
+    kind = str(p.get("kind") or "").strip()
+    d = p.get("data") if isinstance(p.get("data"), dict) else {}
+    shown = _plain_text(p.get("display_text"))
+    fallback = _plain_text(p.get("fallback_text"))
+    link = _MD_LINK_RE.search(shown) or _MD_LINK_RE.search(fallback)
+    title = link.group(1).strip() if link else shown
+    subtitle: Optional[str] = None
+    url: Optional[str] = _safe_http_url(link.group(2)) if link else None
+    status: Optional[str] = None
+
+    if kind == "external_link":
+        url = _safe_http_url(d.get("url")) or url
+        subtitle = _plain_text(d.get("subtitle") or d.get("description")) or None
+    elif kind == "internal_link_action_card":
+        title = _plain_text(d.get("title")) or title
+        subtitle = _plain_text(d.get("subtitle")) or None
+        inner = d.get("data") if isinstance(d.get("data"), dict) else {}
+        url = _safe_http_url(inner.get("url")) or url
+    elif kind == "space_build_completed":
+        title = _plain_text(d.get("display_name")) or title
+        subtitle = _plain_text(d.get("summary")) or None
+        if title and subtitle and subtitle.startswith(title):
+            subtitle = subtitle[len(title):].lstrip(" \u2014-–:,.") or None
+    elif kind == "browser_task":
+        site = d.get("current_site") if isinstance(d.get("current_site"), dict) else {}
+        if d.get("activity_title_source") == "state":
+            shown = _plain_text(site.get("page_title")) or shown
+        title = shown or _plain_text(site.get("page_title")) or "Tác vụ trình duyệt"
+        subtitle = _plain_text(site.get("domain")) or None
+        status = _plain_text(d.get("display_state") or d.get("status")) or None
+        url = _safe_http_url(site.get("url")) or url
+    elif kind in ("html", "voice_options"):
+        title = title or ("Nội dung HTML" if kind == "html" else "Tùy chọn giọng nói")
+        subtitle = _plain_text(d.get("summary") or d.get("subtitle")) or None
+    else:
+        head, _, rest = title.partition("\n")
+        if head.strip():
+            title = head.strip()
+            subtitle = rest.strip() or None
+
+    if not title and not url:
+        return None
+    return {
+        "id": str(p.get("id") or ""),
+        "kind": kind or "card",
+        "title": (title or url or "")[:200],
+        "subtitle": subtitle[:400] if subtitle else None,
+        "url": url,
+        "status": status[:80] if status else None,
+        "seq": int(ev.get("seq") or 0),
+        "message_id": event_message_id(ev),
+    }
 
 
 def event_message_id(ev: dict) -> str:
@@ -753,22 +1231,30 @@ def event_resources(ev: dict) -> list[dict]:
         if not isinstance(item, dict) or item.get("missing"):
             return
         path = item.get("path") or (item.get("variants") or {}).get("original")
-        if not path or not (str(path).startswith("sandbox://") or "/media/raw/" in str(path)):
+        if not path:
             return
-        r = found.setdefault(path, {"path": path})
+        spath = str(path)
+        if spath.startswith("workspace/"):
+            spath = "sandbox://" + spath
+        if not (spath.startswith("sandbox://") or "/media/raw/" in spath):
+            return
+        r = found.setdefault(spath, {"path": spath})
         r.setdefault("kind", kind)
-        for k in ("mime", "byte_len", "label", "variants"):
+        for k in ("mime", "byte_len", "label", "variants", "width", "height", "duration_ms", "filename"):
             if item.get(k) is not None:
                 r[k] = item[k]
+        if "mime" not in r and item.get("mime_type") is not None:
+            r["mime"] = item["mime_type"]
 
     data = p.get("data") if isinstance(p.get("data"), dict) else {}
     for key, val in data.items():
         if isinstance(val, list):
             for item in val:
                 add(item, key.rstrip("s"))
-        elif isinstance(val, dict) and val.get("path"):
+        elif isinstance(val, dict) and (val.get("path") or (val.get("variants") or {}).get("original")):
             add(val, key)
-    for src in (ev.get("resources"), p.get("resources")):
+    meta = p.get("metadata") if isinstance(p.get("metadata"), dict) else {}
+    for src in (ev.get("resources"), p.get("resources"), meta.get("attachments")):
         for item in src or []:
             add(item, "resource")
     for text in (p.get("fallback_text"), data.get("fallback_text"), p.get("display_text"), p.get("content")):
@@ -781,10 +1267,12 @@ def event_resources(ev: dict) -> list[dict]:
 def guess_media_kind(res: dict) -> str:
     mime = str(res.get("mime") or "").lower()
     path = str(res.get("path") or "").lower().split("?")[0]
-    if mime.startswith("video/") or path.endswith((".mp4", ".webm", ".mov")):
+    if mime.startswith("video/") or path.endswith((".mp4", ".webm", ".mov", ".mkv")):
         return "video"
-    if mime.startswith("image/") or path.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+    if mime.startswith("image/") or path.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif")):
         return "image"
+    if mime.startswith("audio/") or path.endswith((".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac", ".opus")):
+        return "audio"
     return "file"
 
 
@@ -796,36 +1284,51 @@ class ChatResult:
     # mọi câu trả lời chữ của agent sau baseline, theo thứ tự (bài dài có thể tách nhiều tin)
     reply_texts: list[str] = field(default_factory=list)
     events: list[dict] = field(default_factory=list)
-    # mỗi file kèm `seq` + `message_id` của sự kiện đầu tiên nhắc tới nó (để trích dẫn sửa đúng clip)
+    # mỗi file kèm `seq` + `message_id` của sự kiện đầu tiên nhắc tới nó (để trích dẫn sửa đúng clip / ảnh)
     resources: list[dict] = field(default_factory=list)
+    # các thẻ presentation không có file (liên kết ngoài, browser_task, space_build_completed…)
+    cards: list[dict] = field(default_factory=list)
     timed_out: bool = False
     # seq lớn nhất đã thấy sau baseline (= baseline nếu chưa có gì)
     last_seq: int = 0
-    # câu trả lời chữ kèm vị trí: [{seq, message_id, text}]
+    # câu trả lời chữ kèm vị trí: [{seq, message_id, text, options?}]
     reply_items: list[dict] = field(default_factory=list)
 
 
 def collect_events(events: Iterable[dict], baseline: int, result: ChatResult) -> ChatResult:
-    """Gom sự kiện có seq > baseline vào `result` (file, câu trả lời chữ, seq cuối). Hàm thuần."""
+    """Gom sự kiện có seq > baseline vào `result` (file, thẻ, câu trả lời chữ, seq cuối). Hàm thuần."""
     new = sorted((e for e in events if (e.get("seq") or 0) > baseline), key=lambda e: e.get("seq") or 0)
     result.events = new
     result.last_seq = max([e.get("seq") or 0 for e in new] or [baseline])
     res: dict[str, dict] = {}
+    cards_by_key: dict[str, dict] = {}
     texts: list[str] = []
     items: list[dict] = []
     for ev in new:
         seq, mid = ev.get("seq") or 0, event_message_id(ev)
-        for r in event_resources(ev):
+        ev_res = event_resources(ev)
+        for r in ev_res:
             if r["path"] not in res:
                 res[r["path"]] = {**r, "seq": seq, "message_id": mid}
+        if not ev_res and ev.get("event_name") == "delta.presentation":
+            c = event_card(ev)
+            if c:
+                # browser_task cập nhật nhiều lần với cùng payload.id -> giữ bản mới nhất
+                ckey = f"id:{c['id']}" if c.get("id") else f"seq:{seq}"
+                cards_by_key[ckey] = c
         if is_reply(ev, baseline):
             text = event_text(ev)
+            opts = event_options(ev)
             texts.append(text)
-            items.append({"seq": seq, "message_id": mid, "text": text})
+            entry: dict[str, Any] = {"seq": seq, "message_id": mid, "text": text}
+            if opts:
+                entry["options"] = opts
+            items.append(entry)
     result.reply_texts = texts
     result.reply_items = items
     result.reply_text = texts[-1] if texts else ""
     result.resources = list(res.values())
+    result.cards = sorted(cards_by_key.values(), key=lambda x: int(x.get("seq") or 0))
     return result
 
 
@@ -841,10 +1344,75 @@ REJECT_KEYWORDS = (
     "lỗi hệ thống",
     "bị lỗi",
     "không thực hiện được",
+    "không hỗ trợ",
+    "chưa hỗ trợ",
+    "khu vực",
+    "storyboard",
+    "hết lượt",
+    "hạn mức",
     "cannot create",
+    "cannot generate",
+    "can't create",
+    "can't generate",
+    "unable to generate",
+    "unable to create",
+    "not available",
+    "not supported",
     "unavailable",
     "temporarily",
+    "your region",
+    "rate limit",
+    "quota",
 )
+
+PROGRESS_KEYWORDS = (
+    "đang tạo",
+    "đang render",
+    "đang xử lý",
+    "đang ghép",
+    "đang ráp",
+    "đang dựng",
+    "đang xuất",
+    "mình tạo video",
+    "mình sẽ tạo",
+    "mình làm video",
+    "mình ghép",
+    "mình ráp",
+    "mình nối tiếp",
+    "tiếp nối cảnh",
+    "generating",
+    "creating",
+    "rendering",
+    "processing",
+    "working on",
+    "stitching",
+)
+
+MERGE_HINT_KEYWORDS = ("ráp", "gộp", "ghép", "hoàn chỉnh", "một mạch", "full", "merged", "stitch", "combine")
+WAIT_HISTORY_LIMIT = 50
+EARLY_TEXT_GRACE = 25.0
+
+
+def _poll_interval(elapsed: float, explicit_poll: Optional[float]) -> float:
+    """Nhịp poll tăng dần: 1.5s trong 15s đầu -> 4s tới 90s -> 6s sau đó (nhanh lúc đầu, giảm ~50% RPC về sau)."""
+    if explicit_poll is not None:
+        return explicit_poll
+    if elapsed < 15.0:
+        return 1.5
+    if elapsed < 90.0:
+        return 4.0
+    return 6.0
+
+
+def _read_session_status(gw: Any, session_id: Optional[str]) -> Optional[str]:
+    fn = getattr(gw, "session_status", None)
+    if not session_id or not callable(fn):
+        return None
+    try:
+        st = fn(session_id)
+        return str(st).strip().lower() if st else None
+    except Exception:
+        return None
 
 
 def wait_for_result(
@@ -855,62 +1423,125 @@ def wait_for_result(
     want: Iterable[str] = ("video", "image"),
     timeout: float = 600,
     settle: float = 15,
-    poll: float = 3,
+    poll: Optional[float] = None,
     reply_grace: Optional[float] = None,
     on_progress: Optional[Callable[[str], None]] = None,
+    on_update: Optional[Callable[[ChatResult], None]] = None,
     text_ready: Optional[Callable[[ChatResult], bool]] = None,
     adaptive_settle: Optional[Callable[[ChatResult], float]] = None,
 ) -> ChatResult:
-    """Đọc lại lịch sử chat tới khi có media mong muốn và luồng chat im lặng `settle` giây.
+    """Đọc lại lịch sử chat tới khi có kết quả và agent đã xong (ưu tiên tín hiệu `status=completed` từ server).
 
-    Media tới thành sự kiện riêng, sau câu trả lời chữ (ảnh ~20 s, video lâu hơn).
-    Nếu agent đã trả lời chữ mà không có media, vẫn chờ tới hết `timeout` (trừ khi bot từ chối/báo lỗi).
-    `adaptive_settle(result)` (tùy chọn) tính lại số giây im lặng cần chờ sau mỗi lần đọc — vd. Muse báo đang ráp
-    bản gộp thì chờ lâu hơn. Không truyền = giữ `settle` cố định như cũ.
+    - Nếu server (`sessions.list`) báo `running`: không chốt sớm dù đã có tin nhắn đầu.
+    - Nếu server báo `completed`: chốt nhanh sau vài giây xác nhận (chấm dứt cảnh chờ oan 55s–180s).
+    - Khi không có trạng thái session (chat chính / mock): rơi về logic `settle` + `reply_grace` như cũ.
     """
     want = set(want)
     result = ChatResult(session_id=session_id, baseline_seq=baseline, last_seq=baseline)
-    deadline = time.time() + timeout
+    started = time.time()
+    deadline = started + timeout
     last_seq = baseline
-    quiet_since = time.time()
+    quiet_since = started
+    seen_running = False
+    last_update_sig: tuple[int, int, int, int] = (baseline, 0, 0, 0)
+
     while time.time() < deadline:
-        time.sleep(poll)
+        step = _poll_interval(time.time() - started, poll)
+        time.sleep(min(step, max(0.1, deadline - time.time())))
         try:
-            evs = gw.history(session_id, limit=30)
+            evs = gw.history(session_id, limit=WAIT_HISTORY_LIMIT)
         except (MuseGatewayError, TimeoutError):
             continue
         collect_events(evs, baseline, result)
         new = result.events
+        now = time.time()
         if result.last_seq > last_seq:
-            last_seq, quiet_since = result.last_seq, time.time()
+            last_seq, quiet_since = result.last_seq, now
         if adaptive_settle:
             settle = adaptive_settle(result)
-        have_media = any(guess_media_kind(r) in want for r in result.resources)
+        wanted_media = [r for r in result.resources if guess_media_kind(r) in want]
+        have_media = bool(wanted_media)
+        quiet_for = now - quiet_since
 
-        # Thông báo tiến trình hoặc tin nhắn của Muse ra bên ngoài theo thời gian thực
+        # Đẩy tin nhắn / file / thẻ mới ra UI theo thời gian thực ngay khi xuất hiện
+        update_sig = (result.last_seq, len(result.reply_items), len(result.resources), len(result.cards))
+        if on_update and update_sig != last_update_sig:
+            last_update_sig = update_sig
+            on_update(result)
+
+        # Kiểm tra trạng thái chạy thật của Side Chat (chỉ gọi khi đã có sự kiện mới để không tốn RPC thừa)
+        sess_status: Optional[str] = None
+        if result.last_seq > baseline and (not seen_running or bool(result.reply_text) or have_media or bool(result.cards)):
+            sess_status = _read_session_status(gw, session_id)
+            if sess_status == "running":
+                seen_running = True
+
+        # Thông báo tiến trình ra bên ngoài (nếu bên gọi không dùng on_update thì giữ tương thích in reply_text)
         if on_progress:
-            if result.reply_text:
+            if on_update:
+                if have_media:
+                    noun = "video" if want == {"video"} else "ảnh" if want == {"image"} else "kết quả"
+                    on_progress(f"Đã nhận {len(wanted_media)} {noun} — đang hoàn tất…")
+                elif result.reply_text:
+                    noun = "video" if want == {"video"} else "ảnh" if want == {"image"} else "tệp / media"
+                    on_progress(
+                        f"Muse đã phản hồi — đang chờ {noun}…"
+                        if want and sess_status != "completed"
+                        else "Muse đã phản hồi — đang hoàn tất…"
+                    )
+                else:
+                    noun = "tạo video" if want == {"video"} else "tạo ảnh" if want == {"image"} else "xử lý"
+                    on_progress(f"Đã gửi — đang chờ Muse {noun}…" if want else "Đã gửi — đang chờ Muse trả lời…")
+            elif result.reply_text:
                 on_progress(result.reply_text)
             else:
                 on_progress(
                     f"{len(new)} sự kiện mới, {len(result.resources)} file, "
-                    f"{'đã có media' if have_media else 'chờ xử lý...'}, im lặng {int(time.time() - quiet_since)}s"
+                    f"{'đã có media' if have_media else 'chờ xử lý...'}, im lặng {int(quiet_for)}s"
                 )
 
-        # want rỗng = chỉ cần câu trả lời chữ
-        done = have_media if want else (text_ready(result) if text_ready else bool(result.reply_text))
-        if done and time.time() - quiet_since >= settle:
-            return result
+        # Server xác nhận agent vẫn đang chạy (đang viết / gọi tool / render / ráp) -> chưa chốt
+        if sess_status == "running":
+            continue
 
-        # Nếu bot Muse đã phản hồi tin nhắn báo lỗi / không khả dụng (dù đang chờ video/ảnh)
-        # thì dừng chờ ngay sau khi chat im lặng, không bắt người dùng chờ vô ích hết timeout
-        if want and result.reply_text and not have_media:
-            lower_reply = result.reply_text.lower()
-            if any(kw in lower_reply for kw in REJECT_KEYWORDS) and time.time() - quiet_since >= min(settle, 10):
+        all_reply_lower = " ".join(result.reply_texts or ([result.reply_text] if result.reply_text else [])).lower()
+        lower_reply = (result.reply_text or "").lower()
+        is_reject = bool(lower_reply) and any(kw in lower_reply for kw in REJECT_KEYWORDS)
+        is_progress = bool(lower_reply) and not is_reject and any(kw in lower_reply for kw in PROGRESS_KEYWORDS)
+        server_done = sess_status == "completed" and (seen_running or quiet_for >= 4.0)
+
+        # want rỗng = chỉ cần câu trả lời chữ (chat tự do / output_kind=text)
+        done = have_media if want else (text_ready(result) if text_ready else bool(result.reply_text))
+        if done:
+            if server_done and not is_progress:
+                wants_merge_wait = (
+                    bool(want)
+                    and len(wanted_media) < 2
+                    and any(kw in all_reply_lower for kw in MERGE_HINT_KEYWORDS)
+                )
+                confirm_sec = min(settle, 12.0) if wants_merge_wait else (
+                    min(settle, 2.0) if not want else min(settle, 4.0)
+                )
+                if quiet_for >= confirm_sec:
+                    return result
+            if quiet_for >= settle:
                 return result
 
-        # Agent đã trả lời chữ (vd. hỏi lại / từ chối) và im lặng lâu mà không có media -> thôi chờ.
-        if reply_grace and result.reply_text and not have_media and time.time() - quiet_since >= reply_grace:
-            return result
+        # Chờ media nhưng agent chỉ trả chữ (từ chối / hỏi lại / trả lời ngắn / storyboard):
+        if want and result.reply_text and not have_media:
+            if is_reject:
+                if (server_done and quiet_for >= 2.0) or quiet_for >= min(settle, 10):
+                    return result
+            if server_done and not is_progress and quiet_for >= (2.0 if seen_running else 4.0):
+                return result
+            if reply_grace:
+                stripped = result.reply_text.rstrip()
+                looks_like_question = stripped.endswith(("?", "？"))
+                has_fallback_media = bool(result.resources)
+                if not is_progress and (looks_like_question or has_fallback_media):
+                    if quiet_for >= min(reply_grace, EARLY_TEXT_GRACE):
+                        return result
+                if quiet_for >= reply_grace:
+                    return result
     result.timed_out = True
     return result

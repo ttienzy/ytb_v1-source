@@ -1,9 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Check, Copy, Film, FolderOpen, History, Loader2, MessageSquare, Paperclip, Reply, Send, Star, X } from 'lucide-react'
+import {
+  AlertTriangle, Check, Copy, Download, ExternalLink, FileText, Film, FolderOpen,
+  History, ImagePlus, Loader2, MessageSquare, Music, Paperclip, Reply, Send, Star, X,
+} from 'lucide-react'
 import * as museApi from '../services/museApi'
 import { mediaUrl } from '../services/studioApi'
-import { buildQuoteSummary, formatSeconds, quoteBlocker, usesSeveralAccounts, type PreviewChoice } from '../services/studioLogic'
-import type { MediaFile, MuseStudioProject, ReferenceMedia, StudioTurn, TurnOutput } from '../studioTypes'
+import {
+  buildQuoteSummary, formatFileSize, formatSeconds, quoteBlocker, usesSeveralAccounts, type PreviewChoice,
+} from '../services/studioLogic'
+import type { MediaFile, MuseStudioProject, ReferenceMedia, StudioTurn, TurnCard, TurnOutput } from '../studioTypes'
 
 interface Props {
   project: MuseStudioProject
@@ -17,6 +22,7 @@ interface Props {
   onUploadAttachment: (file: File) => Promise<ReferenceMedia | null>
   onSync: (turnId?: string) => void
   onReassign: (out: TurnOutput, role: 'segment' | 'merged', segmentId?: string) => void
+  onUseAsRef: (out: TurnOutput) => void
   onActiveVersion: (segmentId: string, versionId: string) => void
 }
 
@@ -58,12 +64,14 @@ function useElapsed(base: number | undefined, running: boolean): number {
 
 export function MuseDirectorPanel({
   project, preview, onPreview, quote, onQuote, chatBlocker, syncing, onSendChat, onUploadAttachment, onSync,
-  onReassign, onActiveVersion,
+  onReassign, onUseAsRef, onActiveVersion,
 }: Props) {
   const [text, setText] = useState('')
   const [attachments, setAttachments] = useState<ReferenceMedia[]>([])
   const [sending, setSending] = useState(false)
-  const [copied, setCopied] = useState(false)
+  const [copiedKey, setCopiedKey] = useState<string | null>(null)
+  const [addedRefId, setAddedRefId] = useState<string | null>(null)
+  const [lightbox, setLightbox] = useState<{ src: string; title: string } | null>(null)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const fileInput = useRef<HTMLInputElement>(null)
   const timelineEnd = useRef<HTMLDivElement>(null)
@@ -74,7 +82,7 @@ export function MuseDirectorPanel({
   const interrupted = project.turns.filter((t) => t.status === 'interrupted')
   const selectedSeg = preview?.kind === 'segment' ? project.segments.find((s) => s.id === preview.segmentId) : null
   const turnCount = project.turns.length
-  const outputCount = project.turns.reduce((n, t) => n + t.outputs.length + t.replies.length, 0)
+  const outputCount = project.turns.reduce((n, t) => n + t.outputs.length + t.replies.length + (t.cards?.length ?? 0), 0)
 
   useEffect(() => {
     timelineEnd.current?.scrollIntoView({ block: 'nearest' })
@@ -84,23 +92,38 @@ export function MuseDirectorPanel({
     if (quote) input.current?.focus()
   }, [quote])
 
+  useEffect(() => {
+    if (!lightbox) return
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setLightbox(null) }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [lightbox])
+
   const several = usesSeveralAccounts(project)
   const items = useMemo(() => project.turns.map((turn) => {
-    const parts: Array<{ seq: number; kind: 'reply'; text: string; key: string } | { seq: number; kind: 'out'; out: TurnOutput; key: string }> = [
-      ...turn.replies.map((r) => ({ seq: r.seq, kind: 'reply' as const, text: r.text, key: `r-${r.seq}-${r.message_id}` })),
+    const parts: Array<
+      | { seq: number; kind: 'reply'; text: string; options: string[]; key: string }
+      | { seq: number; kind: 'out'; out: TurnOutput; key: string }
+      | { seq: number; kind: 'card'; card: TurnCard; key: string }
+    > = [
+      ...turn.replies.map((r) => ({ seq: r.seq, kind: 'reply' as const, text: r.text, options: r.options ?? [], key: `r-${r.seq}-${r.message_id}` })),
       ...turn.outputs.map((o) => ({ seq: o.seq, kind: 'out' as const, out: o, key: o.id })),
+      ...(turn.cards ?? []).map((c, idx) => ({ seq: c.seq, kind: 'card' as const, card: c, key: `c-${c.id || c.seq}-${idx}` })),
     ]
     parts.sort((a, b) => a.seq - b.seq)
     return { turn, parts }
   }), [project.turns])
 
-  async function send() {
-    if (!text.trim() || chatBlocker) return
+  async function send(overrideText?: string) {
+    const body = (overrideText ?? text).trim()
+    if (!body || chatBlocker) return
     setSending(true)
     try {
-      if (await onSendChat(text.trim(), attachments)) {
-        setText('')
-        setAttachments([])
+      if (await onSendChat(body, overrideText !== undefined ? [] : attachments)) {
+        if (overrideText === undefined) {
+          setText('')
+          setAttachments([])
+        }
       }
     } finally {
       setSending(false)
@@ -114,11 +137,36 @@ export function MuseDirectorPanel({
     }
   }
 
-  function copyPath() {
-    if (!current?.local_path) return
-    navigator.clipboard.writeText(current.local_path)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
+  function attachExistingOutput(out: TurnOutput) {
+    if (!out.local_path) return
+    const ref: ReferenceMedia = {
+      id: `outref_${out.id}`,
+      name: out.label || out.filename,
+      path: out.local_path,
+      type: out.media_kind ?? 'file',
+      preview_url: out.preview_url,
+      size: out.file_size,
+    }
+    setAttachments((cur) => (cur.some((x) => x.path === ref.path) ? cur : [...cur, ref]))
+    input.current?.focus()
+  }
+
+  function copyValue(key: string, value: string) {
+    if (!value) return
+    navigator.clipboard.writeText(value)
+    setCopiedKey(key)
+    setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1500)
+  }
+
+  function downloadUrl(previewUrl: string): string {
+    const full = mediaUrl(previewUrl)
+    return `${full}${full.includes('?') ? '&' : '?'}download=1`
+  }
+
+  function handleUseAsRef(out: TurnOutput) {
+    onUseAsRef(out)
+    setAddedRefId(out.id)
+    setTimeout(() => setAddedRefId((cur) => (cur === out.id ? null : cur)), 1800)
   }
 
   return (
@@ -173,8 +221,8 @@ export function MuseDirectorPanel({
           <span className="ms-hint grow">
             {current ? `${current.filename} · ${formatSeconds(current.duration_sec)} · ${(current.file_size / 1024 / 1024).toFixed(1)} MB` : ''}
           </span>
-          <button type="button" className="ms-btn small" onClick={copyPath} disabled={!current}>
-            {copied ? <Check size={11} /> : <Copy size={11} />} Sao chép đường dẫn
+          <button type="button" className="ms-btn small" onClick={() => current?.local_path && copyValue('player', current.local_path)} disabled={!current}>
+            {copiedKey === 'player' ? <Check size={11} /> : <Copy size={11} />} Sao chép đường dẫn
           </button>
           <button type="button" className="ms-btn small" onClick={() => void museApi.openMuseFolder().catch(() => undefined)}>
             <FolderOpen size={11} /> Mở thư mục video
@@ -220,35 +268,173 @@ export function MuseDirectorPanel({
                   onClick={() => long && setExpanded((cur) => { const n = new Set(cur); if (n.has(turn.id)) n.delete(turn.id); else n.add(turn.id); return n })}>
                   {turn.prompt}
                 </div>
-                {parts.map((p) => p.kind === 'reply' ? (
-                  <div key={p.key} className="ms-bubble muse">{p.text}</div>
-                ) : (
-                  <div key={p.key} className={`ms-out${p.out.role === 'merged' ? ' merged' : ''}`} data-output-role={p.out.role}>
-                    <video src={mediaUrl(p.out.preview_url)} controls preload="metadata" playsInline />
-                    <div className="ms-out-bar">
-                      <span className="ms-chip">{formatSeconds(p.out.duration_sec)}</span>
-                      <span className={`ms-chip${p.out.role === 'merged' ? ' merged' : p.out.role === 'segment' ? ' ok' : ' tight'}`}>{roleLabel(project, p.out)}</span>
-                      <span style={{ flex: 1 }} />
-                      <button type="button" className="ms-btn small" disabled={!p.out.message_id || Boolean(quoteBlocker(project, p.out))}
-                        title={quoteBlocker(project, p.out) || (p.out.message_id ? 'Trích dẫn đúng clip này trong tin nhắn gửi Muse' : 'Thiếu message_id của clip')}
-                        onClick={() => onQuote(p.out)}>
-                        <Reply size={11} /> Yêu cầu sửa clip này
-                      </button>
-                      <select className="ms-select" aria-label="Đổi phân loại" value=""
-                        onChange={(e) => {
-                          const v = e.target.value
-                          if (v === 'merged') onReassign(p.out, 'merged')
-                          else if (v) onReassign(p.out, 'segment', v)
-                        }}>
-                        <option value="">Đổi phân loại…</option>
-                        {p.out.role !== 'merged' && <option value="merged">→ Bản gộp</option>}
-                        {project.segments.map((s) => (
-                          <option key={s.id} value={s.id} disabled={p.out.role === 'segment' && p.out.assigned_segment_id === s.id}>→ Đoạn {s.index}</option>
-                        ))}
-                      </select>
+                {parts.map((p) => {
+                  if (p.kind === 'reply') {
+                    return (
+                      <div key={p.key} className="ms-bubble-wrap">
+                        <div className="ms-bubble muse">
+                          <span>{p.text}</span>
+                          <button type="button" className="ms-bubble-copy" title="Sao chép tin nhắn"
+                            onClick={() => copyValue(p.key, p.text)}>
+                            {copiedKey === p.key ? <Check size={11} /> : <Copy size={11} />}
+                          </button>
+                        </div>
+                        {p.options.length > 0 && (
+                          <div className="ms-options">
+                            {p.options.map((opt) => (
+                              <button key={opt} type="button" className="ms-btn small"
+                                disabled={sending || Boolean(chatBlocker)}
+                                onClick={() => void send(opt)}>
+                                {opt}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  }
+                  if (p.kind === 'card') {
+                    const c = p.card
+                    const safeUrl = c.url && /^https?:\/\//i.test(c.url) ? c.url : null
+                    return (
+                      <div key={p.key} className="ms-card-out">
+                        <div className="ms-card-out-head">
+                          <ExternalLink size={13} />
+                          <strong className="ms-card-out-title">{c.title}</strong>
+                          {c.status && <span className="ms-chip">{c.status}</span>}
+                        </div>
+                        {c.subtitle && <div className="ms-hint">{c.subtitle}</div>}
+                        {safeUrl && (
+                          <div className="ms-row" style={{ marginTop: 4 }}>
+                            <a className="ms-btn small" href={safeUrl} target="_blank" rel="noopener noreferrer">
+                              <ExternalLink size={11} /> Mở liên kết
+                            </a>
+                            <button type="button" className="ms-btn small" onClick={() => copyValue(p.key, safeUrl)}>
+                              {copiedKey === p.key ? <Check size={11} /> : <Copy size={11} />} Sao chép link
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )
+                  }
+                  const out = p.out
+                  const kind = out.media_kind ?? 'video'
+                  if (kind === 'image') {
+                    const imgSrc = mediaUrl(out.preview_url)
+                    return (
+                      <div key={p.key} className="ms-out ms-out-asset" data-output-kind="image">
+                        <img className="ms-out-img" src={imgSrc} alt={out.label || out.filename}
+                          loading="lazy" onClick={() => setLightbox({ src: imgSrc, title: out.label || out.filename })} />
+                        <div className="ms-out-bar">
+                          <span className="ms-chip ok">Ảnh</span>
+                          {out.file_size > 0 && <span className="ms-chip">{formatFileSize(out.file_size)}</span>}
+                          <span style={{ flex: 1 }} />
+                          <button type="button" className="ms-btn small" title="Thêm ảnh này vào kho Ảnh tham chiếu của dự án"
+                            onClick={() => handleUseAsRef(out)}>
+                            {addedRefId === out.id ? <Check size={11} /> : <ImagePlus size={11} />}
+                            {addedRefId === out.id ? 'Đã thêm tham chiếu' : '+ Ảnh tham chiếu'}
+                          </button>
+                          <button type="button" className="ms-btn small" title="Đính kèm ảnh này vào ô chat để gửi tiếp"
+                            onClick={() => attachExistingOutput(out)}>
+                            <Paperclip size={11} /> Đính chat
+                          </button>
+                          {out.message_id && (
+                            <button type="button" className="ms-btn small" disabled={Boolean(quoteBlocker(project, out))}
+                              title={quoteBlocker(project, out) || 'Trích dẫn đúng ảnh này để yêu cầu Muse chỉnh sửa'}
+                              onClick={() => onQuote(out)}>
+                              <Reply size={11} /> Sửa ảnh
+                            </button>
+                          )}
+                          <a className="ms-btn small" href={downloadUrl(out.preview_url)} download={out.filename} title="Tải ảnh về">
+                            <Download size={11} />
+                          </a>
+                          <button type="button" className="ms-btn small" title="Sao chép đường dẫn file trên máy"
+                            onClick={() => copyValue(out.id, out.local_path)}>
+                            {copiedKey === out.id ? <Check size={11} /> : <Copy size={11} />}
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  }
+                  if (kind === 'audio') {
+                    return (
+                      <div key={p.key} className="ms-out ms-out-asset" data-output-kind="audio">
+                        <div className="ms-out-file">
+                          <Music size={15} />
+                          <span className="ms-out-file-name" title={out.label || out.filename}>{out.label || out.filename}</span>
+                          {out.file_size > 0 && <span className="ms-chip">{formatFileSize(out.file_size)}</span>}
+                        </div>
+                        <audio className="ms-out-audio" controls preload="metadata" src={mediaUrl(out.preview_url)} />
+                        <div className="ms-out-bar">
+                          <span className="ms-chip ok">Âm thanh</span>
+                          <span style={{ flex: 1 }} />
+                          <button type="button" className="ms-btn small" onClick={() => attachExistingOutput(out)}>
+                            <Paperclip size={11} /> Đính chat
+                          </button>
+                          <a className="ms-btn small" href={downloadUrl(out.preview_url)} download={out.filename}>
+                            <Download size={11} /> Tải về
+                          </a>
+                          <button type="button" className="ms-btn small" title="Sao chép đường dẫn"
+                            onClick={() => copyValue(out.id, out.local_path)}>
+                            {copiedKey === out.id ? <Check size={11} /> : <Copy size={11} />}
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  }
+                  if (kind === 'file') {
+                    return (
+                      <div key={p.key} className="ms-out ms-out-asset" data-output-kind="file">
+                        <div className="ms-out-file">
+                          <FileText size={16} />
+                          <span className="ms-out-file-name" title={out.label || out.filename}>{out.label || out.filename}</span>
+                          {out.file_size > 0 && <span className="ms-chip">{formatFileSize(out.file_size)}</span>}
+                        </div>
+                        <div className="ms-out-bar">
+                          <span className="ms-chip">Tệp</span>
+                          <span style={{ flex: 1 }} />
+                          <button type="button" className="ms-btn small" onClick={() => attachExistingOutput(out)}>
+                            <Paperclip size={11} /> Đính chat
+                          </button>
+                          <a className="ms-btn small" href={downloadUrl(out.preview_url)} download={out.filename}>
+                            <Download size={11} /> Tải về
+                          </a>
+                          <button type="button" className="ms-btn small" title="Sao chép đường dẫn"
+                            onClick={() => copyValue(out.id, out.local_path)}>
+                            {copiedKey === out.id ? <Check size={11} /> : <Copy size={11} />}
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  }
+                  return (
+                    <div key={p.key} className={`ms-out${out.role === 'merged' ? ' merged' : ''}`} data-output-role={out.role}>
+                      <video src={mediaUrl(out.preview_url)} controls preload="metadata" playsInline />
+                      <div className="ms-out-bar">
+                        <span className="ms-chip">{formatSeconds(out.duration_sec)}</span>
+                        <span className={`ms-chip${out.role === 'merged' ? ' merged' : out.role === 'segment' ? ' ok' : ' tight'}`}>{roleLabel(project, out)}</span>
+                        <span style={{ flex: 1 }} />
+                        <button type="button" className="ms-btn small" disabled={!out.message_id || Boolean(quoteBlocker(project, out))}
+                          title={quoteBlocker(project, out) || (out.message_id ? 'Trích dẫn đúng clip này trong tin nhắn gửi Muse' : 'Thiếu message_id của clip')}
+                          onClick={() => onQuote(out)}>
+                          <Reply size={11} /> Yêu cầu sửa clip này
+                        </button>
+                        <select className="ms-select" aria-label="Đổi phân loại" value=""
+                          onChange={(e) => {
+                            const v = e.target.value
+                            if (v === 'merged') onReassign(out, 'merged')
+                            else if (v) onReassign(out, 'segment', v)
+                          }}>
+                          <option value="">Đổi phân loại…</option>
+                          {out.role !== 'merged' && <option value="merged">→ Bản gộp</option>}
+                          {project.segments.map((s) => (
+                            <option key={s.id} value={s.id} disabled={out.role === 'segment' && out.assigned_segment_id === s.id}>→ Đoạn {s.index}</option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  )
+                })}
                 {turn.error && turn.status !== 'waiting' && (
                   <div className={turn.status === 'error' ? 'ms-error' : 'ms-warn'}>
                     <AlertTriangle size={13} /> <span style={{ flex: 1 }}>{turn.error}</span>
@@ -281,7 +467,7 @@ export function MuseDirectorPanel({
         )}
         <textarea ref={input} className="ms-textarea auto" rows={2} value={text} maxLength={20000}
           aria-label="Tin nhắn gửi Muse"
-          placeholder={quote ? 'Muse nên sửa gì ở clip này? (giọng nói, ánh sáng, biểu cảm…)' : 'Nhắn thẳng cho Muse: “ráp cả 3 đoạn thành bản hoàn chỉnh”, chỉnh giọng, ánh sáng… hoặc một prompt lẻ'}
+          placeholder={quote ? 'Muse nên sửa gì ở tệp này? (giọng nói, ánh sáng, biểu cảm, chi tiết ảnh…)' : 'Nhắn thẳng cho Muse: tạo ảnh, tạo/ráp video, xuất âm thanh hoặc tệp, chỉnh giọng, ánh sáng…'}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -293,7 +479,10 @@ export function MuseDirectorPanel({
           <div className="ms-refs">
             {attachments.map((m) => (
               <div className="ms-ref" key={m.id} title={m.name}>
-                {m.type === 'image' ? <img src={mediaUrl(m.preview_url)} alt={m.name} /> : <Film size={18} />}
+                {m.type === 'image' ? <img src={mediaUrl(m.preview_url)} alt={m.name} />
+                  : m.type === 'video' ? <Film size={18} />
+                  : m.type === 'audio' ? <Music size={18} />
+                  : <FileText size={18} />}
                 <button type="button" aria-label="Bỏ đính kèm" onClick={() => setAttachments((cur) => cur.filter((x) => x.id !== m.id))}><X size={10} /></button>
               </div>
             ))}
@@ -301,10 +490,11 @@ export function MuseDirectorPanel({
         )}
         <div className="ms-row">
           <button type="button" className="ms-btn small" onClick={() => fileInput.current?.click()}><Paperclip size={11} /> Đính kèm</button>
-          <input ref={fileInput} type="file" hidden multiple accept="image/png,image/jpeg,image/webp,video/mp4,video/webm"
+          <input ref={fileInput} type="file" hidden multiple
+            accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime,audio/mpeg,audio/wav,audio/ogg,audio/mp4,.mp3,.wav,.m4a,.ogg,.pdf,.txt,.md,.json,.csv,.srt,.docx,.xlsx,.zip"
             onChange={(e) => { void attach(e.target.files); e.target.value = '' }} />
           <button type="button" className="ms-btn small" onClick={() => onSync()} disabled={syncing || Boolean(progress) || !project.muse_binding.session_id}
-            title="Kéo về video / tin nhắn Muse gửi muộn — không gửi gì, không tốn lượt">
+            title="Kéo về video / ảnh / tệp / tin nhắn Muse gửi muộn — không gửi gì, không tốn lượt">
             {syncing ? <Loader2 size={11} className="animate-spin" /> : <History size={11} />} Đọc lại từ chat (0 lượt)
           </button>
           <span className="ms-hint" style={{ flex: 1, textAlign: 'right' }}>{chatBlocker || 'Ctrl+Enter để gửi'}</span>
@@ -313,6 +503,17 @@ export function MuseDirectorPanel({
           </button>
         </div>
       </section>
+      {lightbox && (
+        <div className="ms-lightbox" role="dialog" aria-modal="true" onClick={() => setLightbox(null)}>
+          <div className="ms-lightbox-box" onClick={(e) => e.stopPropagation()}>
+            <div className="ms-lightbox-bar">
+              <span>{lightbox.title}</span>
+              <button type="button" className="ms-btn small" onClick={() => setLightbox(null)}><X size={12} /> Đóng</button>
+            </div>
+            <img src={lightbox.src} alt={lightbox.title} />
+          </div>
+        </div>
+      )}
     </div>
   )
 }

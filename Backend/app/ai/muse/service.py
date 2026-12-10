@@ -27,6 +27,7 @@ from app.ai.muse.gateway import (
     ChatResult,
     MuseAuthError,
     MuseGateway,
+    MuseGatewayError,
     auth_check,
     collect_events,
     guess_media_kind,
@@ -44,8 +45,10 @@ from app.ai.muse.schemas import (
 )
 
 MUSE_PROFILES_DIR = DATA_DIR / "muse-profiles"
-# Ảnh Muse tạo (vd. node "Tách áo quần" của Muse Canvas); xem qua /api/ai/muse/output?file=
+# Ảnh Muse tạo (vd. node "Tách áo quần" của Muse Canvas & ảnh từ chat Muse Studio); xem qua /api/ai/muse/output?file=
 MUSE_OUTPUT_DIR = DATA_DIR / "media" / "muse_outputs"
+# Audio / tài liệu (pdf, md, txt, srt, zip…) Muse tạo trong chat; tải/xem qua /api/ai/muse/file?file=
+MUSE_FILES_DIR = DATA_DIR / "media" / "muse_files"
 # Bài chữ Muse trả (output_kind=text, vd. node "Kịch bản video") — lưu .md để không mất khi đóng app
 MUSE_TEXT_DIR = DATA_DIR / "media" / "muse_texts"
 # Chế độ chữ: agent có thể viết nhiều tin liên tiếp -> chờ luồng chat im lặng lâu hơn mới chốt
@@ -73,8 +76,10 @@ MIN_VIDEO_TIMEOUT = 600
 REPLY_GRACE = 180
 # Lượt trong Side Chat của Muse Studio: chờ chat im lặng chừng này giây sau khi đã có video (mặc định).
 SESSION_TURN_SETTLE = 20
-# Đọc lại từ chat: số sự kiện gần nhất lấy về.
-SYNC_HISTORY_LIMIT = 50
+# Lượt chat chữ (không yêu cầu video): chỉ cần im lặng ngắn sau khi Muse trả lời xong.
+SESSION_CHAT_SETTLE = 6
+# Đọc lại từ chat: số sự kiện gần nhất lấy về (chat nhiều đoạn có thể > 50 sự kiện).
+SYNC_HISTORY_LIMIT = 100
 
 
 @dataclass
@@ -91,10 +96,12 @@ class SessionTurnResult:
     sent: bool = False
     timed_out: bool = False
     error: Optional[str] = None
-    reply_items: list = field(default_factory=list)  # [{seq, message_id, text}]
-    # video đã tải: [{local_path, filename, sandbox_path, seq, message_id, label, file_size}] theo thứ tự Muse trả
+    reply_items: list = field(default_factory=list)  # [{seq, message_id, text, options?}]
+    # media/file đã tải (video, image, audio, file): [{local_path, filename, sandbox_path, seq, message_id, label, file_size, media_kind, mime, preview_url}]
     files: list = field(default_factory=list)
-    # video Muse đã nhắc tới nhưng tải lỗi (đọc lại từ chat sau sẽ tải tiếp): [{sandbox_path, error}]
+    # thẻ presentation không phải file (liên kết, browser_task, space_build_completed…)
+    cards: list = field(default_factory=list)
+    # file Muse đã nhắc tới nhưng tải lỗi (đọc lại từ chat sau sẽ tải tiếp): [{sandbox_path, error}]
     failed_downloads: list = field(default_factory=list)
 
 
@@ -513,6 +520,8 @@ class MuseService:
                 }
             except MuseAuthError:
                 res = self._refresh_from_profile(target)
+            except MuseGatewayError as e:
+                raise RuntimeError(e.detail)
             except Exception as e:
                 raise RuntimeError(f"Không gọi được muse.ai để kiểm tra: {e}")
         finally:
@@ -588,6 +597,8 @@ class MuseService:
         except MuseAuthError:
             store.update_account(target.account_id, status="error", message=NOT_LOGGED_MSG, last_checked_at=time.time())
             return MuseStatusResponse(is_connected=False, message=f"“{target.label}”: {NOT_LOGGED_MSG}", **base)
+        except MuseGatewayError as e:
+            return MuseStatusResponse(is_connected=False, message=e.detail, **base)
         except Exception as e:
             return MuseStatusResponse(is_connected=False, message=f"Không gọi được muse.ai: {e}", **base)
 
@@ -671,6 +682,33 @@ class MuseService:
             self.get_store().update_account(acc["id"], cookies=gw.cookies)
             acc["cookies"] = gw.cookies
         return gw
+
+    def _reconnect_with_backoff(
+        self,
+        acc: dict,
+        reconnects: int,
+        deadline: float,
+        *,
+        on_progress: Optional[Callable[[str], None]] = None,
+    ) -> tuple[Optional[MuseGateway], int]:
+        """Thử nối lại gateway khi rớt mạng trong lúc chờ (backoff 5s -> 10s -> 20s, tối đa 3 lần, không gửi lại)."""
+        delays = (5.0, 10.0, 20.0)
+        while reconnects < len(delays):
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                return None, reconnects
+            delay = delays[reconnects]
+            reconnects += 1
+            if on_progress:
+                on_progress(f"Mất kết nối tạm thời — đang nối lại lần {reconnects}/{len(delays)}…")
+            time.sleep(min(delay, max(0.1, remaining)))
+            try:
+                return self._connect(acc), reconnects
+            except MuseAuthError:
+                raise
+            except Exception:
+                continue
+        return None, reconnects
 
     @staticmethod
     def _register_library_image(dest: Path, req: MuseGenerateRequest, prompt: str, session_id: Optional[str],
@@ -785,6 +823,8 @@ class MuseService:
             gw = self._connect(acc)
         except MuseAuthError as e:
             return fail(f"{NOT_LOGGED_MARK} {e}")
+        except MuseGatewayError as e:
+            return fail(e.detail)
         except Exception as e:
             return fail(f"Không kết nối được Muse: {e}")
 
@@ -841,14 +881,19 @@ class MuseService:
                             on_progress=on_progress,
                         )
                     break
+                except MuseAuthError:
+                    raise
                 except Exception:
-                    reconnects += 1
                     gw.close()
-                    if reconnects > 3:
+                    gw = None
+                    gw, reconnects = self._reconnect_with_backoff(
+                        acc, reconnects, start + timeout_sec, on_progress=on_progress
+                    )
+                    if gw is None:
+                        if time.time() >= start + timeout_sec:
+                            break
                         return fail(f"Mất kết nối tới Muse nhiều lần khi đang chờ {noun}. Prompt ĐÃ được gửi — "
                                     "mở Chrome Muse để xem kết quả, đừng gửi lại.")
-                    time.sleep(3)
-                    gw = self._connect(acc)
 
             if result is None:
                 return fail(f"Muse chưa trả {noun} sau {timeout_sec} giây. Prompt ĐÃ được gửi — mở Chrome Muse để xem, "
@@ -909,10 +954,13 @@ class MuseService:
             )
         except MuseAuthError as e:
             return fail(f"{NOT_LOGGED_MARK} {e}")
+        except MuseGatewayError as e:
+            return fail(f"Lỗi khi chờ / tải {noun} Muse: {e.detail}. Prompt ĐÃ được gửi — đừng gửi lại.")
         except Exception as e:
             return fail(f"Lỗi khi chờ / tải {noun} Muse: {e}. Prompt ĐÃ được gửi — đừng gửi lại.")
         finally:
-            gw.close()
+            if gw is not None:
+                gw.close()
 
     # ------------------------------------------------------------------ Side Chat cố định (Muse Studio)
 
@@ -942,18 +990,45 @@ class MuseService:
             self.get_store().set_status(target.account_id, "error", NOT_LOGGED_MSG)
         return res
 
-    def _download_session_videos(self, gw: MuseGateway, chat: ChatResult, res: SessionTurnResult, *,
-                                 file_prefix: Optional[str], known: set[str], chat_title: str, prompt: str,
-                                 account_label: str) -> None:
-        """Tải MỌI video sau baseline (theo thứ tự Muse trả) mà máy chưa có; ghi sidecar cho Thư Viện Video."""
-        videos = [r for r in chat.resources if guess_media_kind(r) == "video" and r["path"] not in known]
-        if not videos:
+    @staticmethod
+    def _safe_ext(item: dict, kind: str) -> str:
+        raw_path = str(item.get("filename") or item.get("path") or "").split("?")[0]
+        ext = os.path.splitext(raw_path)[1].lower()
+        ext = re.sub(r"[^a-z0-9.]", "", ext)[:12]
+        if kind == "video":
+            return ext if ext in (".mp4", ".webm", ".mov", ".mkv") else ".mp4"
+        if kind == "image":
+            return ext if ext in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif") else ".webp"
+        if kind == "audio":
+            return ext if ext in (".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac", ".opus") else ".mp3"
+        return ext if ext.startswith(".") and len(ext) > 1 else ".bin"
+
+    def _download_session_media(self, gw: MuseGateway, chat: ChatResult, res: SessionTurnResult, *,
+                                file_prefix: Optional[str], known: set[str], chat_title: str, prompt: str,
+                                account_label: str) -> None:
+        """Tải MỌI media & tệp sau baseline (video, ảnh, âm thanh, tài liệu) máy chưa có theo thứ tự Muse trả."""
+        items = [r for r in chat.resources if r.get("path") and r["path"] not in known]
+        if not items:
             return
         download_dir = self.get_download_dir()
         prefix = self._safe_prefix(file_prefix, "muse_studio")
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        for idx, item in enumerate(videos, start=1):
-            dest = download_dir / f"{prefix}_{stamp}_{idx:02d}_{uuid.uuid4().hex[:4]}.mp4"
+        for idx, item in enumerate(items, start=1):
+            kind = guess_media_kind(item)
+            ext = self._safe_ext(item, kind)
+            uid = uuid.uuid4().hex[:4]
+            if kind == "video":
+                dest = download_dir / f"{prefix}_{stamp}_{idx:02d}_{uid}{ext}"
+                preview_url = f"/api/ai/muse/stream?file={urllib.parse.quote(dest.name)}"
+            elif kind == "image":
+                MUSE_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+                dest = MUSE_OUTPUT_DIR / f"{prefix}_{stamp}_{idx:02d}_{uid}{ext}"
+                preview_url = f"/api/ai/muse/output?file={urllib.parse.quote(dest.name)}"
+            else:
+                MUSE_FILES_DIR.mkdir(parents=True, exist_ok=True)
+                orig_stem = self._safe_prefix(os.path.splitext(os.path.basename(str(item.get("filename") or item["path"]).split("?")[0]))[0], prefix)
+                dest = MUSE_FILES_DIR / f"{orig_stem}_{stamp}_{idx:02d}_{uid}{ext}"
+                preview_url = f"/api/ai/muse/file?file={urllib.parse.quote(dest.name)}"
             try:
                 size = gw.download(item, str(dest))
             except MuseAuthError:
@@ -961,7 +1036,8 @@ class MuseService:
             except Exception as e:
                 res.failed_downloads.append({"sandbox_path": item["path"], "error": str(e)[:300]})
                 continue
-            self._sidecar(dest, chat_title, prompt, res.session_id, account_label)
+            if kind == "video":
+                self._sidecar(dest, chat_title, prompt, res.session_id, account_label)
             res.files.append({
                 "local_path": str(dest),
                 "filename": dest.name,
@@ -970,7 +1046,13 @@ class MuseService:
                 "message_id": item.get("message_id") or "",
                 "label": item.get("label") or "",
                 "file_size": size,
+                "media_kind": kind,
+                "mime": str(item.get("mime") or ""),
+                "preview_url": preview_url,
             })
+
+    # Giữ bí danh cũ cho tương thích ngược nếu có nơi gọi trực tiếp
+    _download_session_videos = _download_session_media
 
     @staticmethod
     def _sidecar(dest: Path, chat_title: str, prompt: str, session_id: Optional[str], account_label: str) -> None:
@@ -998,10 +1080,13 @@ class MuseService:
         chat_title: Optional[str] = None,
         file_prefix: Optional[str] = None,
         timeout_seconds: Optional[int] = None,
+        expect_video: bool = True,
+        want_kinds: Optional[set[str]] = None,
         adaptive_settle: Optional[Callable[[ChatResult], float]] = None,
         known_sandbox_paths: Optional[set[str]] = None,
         on_dispatch: Optional[Callable[[dict], None]] = None,
         on_progress: Optional[Callable[[str], None]] = None,
+        on_replies: Optional[Callable[[list[dict]], None]] = None,
     ) -> SessionTurnResult:
         """Gửi ĐÚNG MỘT tin vào Side Chat cố định của dự án rồi chờ và tải mọi video Muse trả.
 
@@ -1028,6 +1113,9 @@ class MuseService:
             except MuseAuthError as e:
                 res.error = f"{NOT_LOGGED_MARK} {e}"
                 return res
+            except MuseGatewayError as e:
+                res.error = e.detail
+                return res
             except Exception as e:
                 res.error = f"Không kết nối được Muse: {e}"
                 return res
@@ -1052,31 +1140,40 @@ class MuseService:
                     return res
 
                 # --- đã gửi: từ đây chỉ chờ + đọc lại, không gửi lại ---
+                wait_want = set(want_kinds) if want_kinds is not None else ({"video"} if expect_video else set())
+                wants_media = bool(wait_want)
                 if on_progress:
-                    on_progress("Đã gửi — đang chờ Muse tạo video…")
+                    noun = "tạo video" if wait_want == {"video"} else "tạo ảnh" if wait_want == {"image"} else "xử lý"
+                    on_progress(f"Đã gửi — đang chờ Muse {noun}…" if wants_media else "Đã gửi — đang chờ Muse trả lời…")
                 chat: Optional[ChatResult] = None
                 reconnects = 0
+                wait_settle = SESSION_TURN_SETTLE if "video" in wait_want else SESSION_CHAT_SETTLE
+                on_update = (lambda r: on_replies(list(r.reply_items))) if on_replies else None
                 while chat is None:
                     remaining = timeout_sec - (time.time() - start)
                     if remaining <= 0:
                         break
                     try:
                         chat = wait_for_result(
-                            gw, res.session_id, res.baseline_seq, want={"video"}, timeout=remaining,
-                            settle=SESSION_TURN_SETTLE, reply_grace=REPLY_GRACE,
-                            adaptive_settle=adaptive_settle, on_progress=on_progress,
+                            gw, res.session_id, res.baseline_seq, want=wait_want, timeout=remaining,
+                            settle=wait_settle, reply_grace=REPLY_GRACE if wants_media else None,
+                            adaptive_settle=adaptive_settle if "video" in wait_want else None,
+                            on_progress=on_progress, on_update=on_update,
                         )
                     except MuseAuthError:
                         raise
                     except Exception:
-                        reconnects += 1
                         gw.close()
-                        if reconnects > 3:
+                        gw = None
+                        gw, reconnects = self._reconnect_with_backoff(
+                            acc, reconnects, start + timeout_sec, on_progress=on_progress
+                        )
+                        if gw is None:
+                            if time.time() >= start + timeout_sec:
+                                break
                             res.error = ("Mất kết nối tới Muse nhiều lần khi đang chờ. Prompt ĐÃ được gửi — "
                                          "bấm “Đọc lại kết quả từ chat”, đừng gửi lại.")
                             return res
-                        time.sleep(3)
-                        gw = self._connect(acc)
                 if chat is None:
                     res.timed_out = True
                     res.error = (f"Muse chưa xong sau {timeout_sec} giây. Prompt ĐÃ được gửi — bấm “Đọc lại kết "
@@ -1085,21 +1182,26 @@ class MuseService:
                 res.timed_out = chat.timed_out
                 res.last_seq = chat.last_seq
                 res.reply_items = list(chat.reply_items)
-                self._download_session_videos(gw, chat, res, file_prefix=file_prefix, known=known,
-                                              chat_title=title, prompt=text, account_label=target.label)
+                res.cards = list(chat.cards)
+                self._download_session_media(gw, chat, res, file_prefix=file_prefix, known=known,
+                                             chat_title=title, prompt=text, account_label=target.label)
                 res.ok = True
-                if res.timed_out and not res.files and not res.reply_items:
+                if res.timed_out and not res.files and not res.reply_items and not res.cards:
                     res.error = (f"Muse chưa trả gì sau {timeout_sec} giây. Prompt ĐÃ được gửi — bấm “Đọc lại "
                                  "kết quả từ chat” sau, đừng gửi lại.")
                 return res
             except MuseAuthError as e:
                 res.error = f"{NOT_LOGGED_MARK} {e}"
                 return res
+            except MuseGatewayError as e:
+                res.error = f"Lỗi khi chờ / tải video Muse: {e.detail}. Prompt ĐÃ được gửi — bấm “Đọc lại kết quả từ chat”."
+                return res
             except Exception as e:
                 res.error = f"Lỗi khi chờ / tải video Muse: {e}. Prompt ĐÃ được gửi — bấm “Đọc lại kết quả từ chat”."
                 return res
             finally:
-                gw.close()
+                if gw is not None:
+                    gw.close()
 
         return self._run_on_account(account_id, work)
 
@@ -1127,6 +1229,9 @@ class MuseService:
             except MuseAuthError as e:
                 res.error = f"{NOT_LOGGED_MARK} {e}"
                 return res
+            except MuseGatewayError as e:
+                res.error = e.detail
+                return res
             except Exception as e:
                 res.error = f"Không kết nối được Muse: {e}"
                 return res
@@ -1135,8 +1240,9 @@ class MuseService:
                                       ChatResult(session_id=session_id, baseline_seq=after_seq, last_seq=after_seq))
                 res.last_seq = chat.last_seq
                 res.reply_items = list(chat.reply_items)
-                self._download_session_videos(gw, chat, res, file_prefix=file_prefix, known=known,
-                                              chat_title=chat_title, prompt="", account_label=target.label)
+                res.cards = list(chat.cards)
+                self._download_session_media(gw, chat, res, file_prefix=file_prefix, known=known,
+                                             chat_title=chat_title, prompt="", account_label=target.label)
                 res.ok = True
                 return res
             except MuseAuthError as e:
@@ -1146,7 +1252,8 @@ class MuseService:
                 res.error = f"Lỗi khi đọc lại chat Muse: {e}"
                 return res
             finally:
-                gw.close()
+                if gw is not None:
+                    gw.close()
 
         return self._run_on_account(account_id, work)
 

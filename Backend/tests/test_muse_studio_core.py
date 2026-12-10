@@ -224,7 +224,7 @@ def test_sync_session_turn_reads_history_downloads_missing_and_never_sends(tmp_p
 
     class GW(_GW):
         def history(self, session_id=None, limit=20):
-            assert session_id == "sess-1" and limit == 50
+            assert session_id == "sess-1" and limit == svc_mod.SYNC_HISTORY_LIMIT
             return [_video(7, "a-2", v_old), _msg(8, "a-3", "Bản gộp đây"), _video(9, "a-4", v_new)]
 
         def start_session(self, title=None):

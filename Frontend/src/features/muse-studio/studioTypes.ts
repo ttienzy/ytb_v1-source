@@ -2,7 +2,8 @@
 
 export type TurnKind = 'segment' | 'chat' | 'edit'
 export type TurnStatus = 'sending' | 'waiting' | 'done' | 'error' | 'interrupted'
-export type OutputRole = 'segment' | 'merged' | 'unassigned'
+export type MediaKind = 'video' | 'image' | 'audio' | 'file'
+export type OutputRole = 'segment' | 'merged' | 'unassigned' | 'asset'
 
 export const SEGMENT_MIN_SECONDS = 5
 export const SEGMENT_MAX_SECONDS = 15
@@ -12,7 +13,7 @@ export interface ReferenceMedia {
   id: string
   name: string
   path: string
-  type: 'image' | 'video'
+  type: MediaKind
   preview_url: string
   size: number
 }
@@ -42,12 +43,27 @@ export interface MergedVideo extends MediaFile {
 export interface TurnOutput extends MediaFile {
   role: OutputRole
   assigned_segment_id: string | null
+  media_kind?: MediaKind
+  mime?: string
+  label?: string
 }
 
 export interface TurnReply {
   seq: number
   message_id: string
   text: string
+  options?: string[]
+}
+
+export interface TurnCard {
+  id: string
+  kind: string
+  title: string
+  subtitle: string | null
+  url: string | null
+  status: string | null
+  seq: number
+  message_id: string
 }
 
 export interface StudioSegment {
@@ -75,6 +91,7 @@ export interface StudioTurn {
   last_seq: number
   replies: TurnReply[]
   outputs: TurnOutput[]
+  cards?: TurnCard[]
   error: string | null
   created_at: string
   /** Tài khoản + Side Chat của lượt (dự án đổi tài khoản được giữa các lượt). */

@@ -140,7 +140,8 @@ def test_full_lifecycle(env):
     fake.next_send = seg3
     _ok(c.post(f"/api/muse-studio/projects/{pid}/send-turn", json={"kind": "segment", "segment_id": segs[2]["id"]}), 202)
     settle = fake.sends[2]["adaptive_settle"]
-    assert settle(SimpleNamespace(resources=[], reply_texts=[])) == service.SETTLE_LONG  # không phải lượt đầu
+    assert settle(SimpleNamespace(resources=[], reply_texts=[])) == service.SETTLE_FIRST
+    assert settle(SimpleNamespace(resources=[], reply_texts=["mình ráp luôn bản hoàn chỉnh"])) == service.SETTLE_LONG
     p = _ok(c.get(f"/api/muse-studio/projects/{pid}"))
     s3 = p["segments"][2]
     assert [v["filename"] for v in s3["versions"]] == ["s3.mp4"]
@@ -252,11 +253,40 @@ def test_restart_marks_waiting_turn_interrupted(env):
 def test_adaptive_settle_rules():
     first = service.adaptive_settle_for(True)
     later = service.adaptive_settle_for(False)
+    merge_req = service.adaptive_settle_for(False, prompt="ghép giúp tôi đoạn 1 và 2")
     vid = {"path": "sandbox://workspace/a.mp4"}
     assert first(SimpleNamespace(resources=[vid], reply_texts=["Đây là đoạn 1"])) == service.SETTLE_FIRST
     assert first(SimpleNamespace(resources=[vid], reply_texts=["mình ráp luôn bản full"])) == service.SETTLE_LONG
-    assert later(SimpleNamespace(resources=[vid], reply_texts=[])) == service.SETTLE_LONG
+    # Đoạn sau KHÔNG nhắc ráp/gộp -> không chờ oan 55s
+    assert later(SimpleNamespace(resources=[vid], reply_texts=["Xong đoạn 2 rồi nè"])) == service.SETTLE_FIRST
+    assert later(SimpleNamespace(resources=[vid], reply_texts=["Đang ráp bản hoàn chỉnh"])) == service.SETTLE_LONG
+    assert merge_req(SimpleNamespace(resources=[vid], reply_texts=[])) == service.SETTLE_LONG
     assert later(SimpleNamespace(resources=[vid, {"path": "sandbox://workspace/b.mp4"}], reply_texts=[])) == service.SETTLE_AFTER_TWO_VIDEOS
+
+
+def test_chat_expect_video_detection_and_live_replies_in_view(env):
+    c, fake = env.client, env.fake
+    pid = _ok(c.post("/api/muse-studio/projects", json={"title": "Chat nhanh", "account_id": "acc_1"}))["id"]
+    live_snapshot = {}
+
+    def on_hi(call, sid, base):
+        # Trong lúc lượt đang chờ, on_replies đẩy tin vào RAM -> get_project phải trả luôn bong bóng Muse
+        call["on_replies"]([{"seq": base + 1, "message_id": "m-live", "text": "Hi! Mình đây 👋"}])
+        live_snapshot["view"] = _ok(c.get(f"/api/muse-studio/projects/{pid}"))
+        return _result(sid, base, [], [{"seq": base + 1, "message_id": "m-live", "text": "Hi! Mình đây 👋"}])
+
+    fake.next_send = on_hi
+    _ok(c.post(f"/api/muse-studio/projects/{pid}/send-turn", json={"kind": "chat", "prompt": "hi"}), 202)
+    assert fake.sends[0]["expect_video"] is False
+    live_turn = live_snapshot["view"]["turns"][0]
+    assert live_turn["status"] == "waiting"
+    assert [r["text"] for r in live_turn["replies"]] == ["Hi! Mình đây 👋"]
+    assert "replies" not in (live_snapshot["view"]["active_progress"] or {})
+
+    # Chat yêu cầu ghép video -> expect_video=True
+    fake.next_send = lambda call, sid, base: _result(sid, base, [fake.video("m.mp4", 20.0, "m-2")])
+    _ok(c.post(f"/api/muse-studio/projects/{pid}/send-turn", json={"kind": "chat", "prompt": "ghép giúp tôi đoạn 1 và 2"}), 202)
+    assert fake.sends[1]["expect_video"] is True
 
 
 def test_rotate_accounts_keeps_one_side_chat_per_account(env):
@@ -305,7 +335,8 @@ def test_rotate_accounts_keeps_one_side_chat_per_account(env):
     assert len(fake.sends) == n_sends + 1
     assert (sent["account_id"], sent["session_id"], sent["media_paths"]) == ("acc_1", "sess-1", [])
     assert not sent["prompt"].startswith("HỒ SƠ KHÓA")
-    assert sent["adaptive_settle"](SimpleNamespace(resources=[], reply_texts=[])) == service.SETTLE_LONG
+    assert sent["adaptive_settle"](SimpleNamespace(resources=[], reply_texts=[])) == service.SETTLE_FIRST
+    assert sent["adaptive_settle"](SimpleNamespace(resources=[], reply_texts=["mình ráp bản full"])) == service.SETTLE_LONG
 
     # Đọc lại lượt của tài khoản 2 (đang ở tài khoản 1): đọc đúng chat acc_2; video về gắn vào lượt acc_2 dù seq
     # lớn hơn baseline của lượt acc_1 mới nhất
@@ -350,3 +381,61 @@ def test_active_jobs_endpoint_lists_running_projects(env):
         assert [(j["project_id"], j["job"]) for j in jobs] == [("ms_aaaaaaaa", "turn_1")]
     finally:
         service._release("ms_aaaaaaaa")
+
+
+def test_chat_multi_outputs_image_audio_file_card_and_use_as_ref(env):
+    c, fake = env.client, env.fake
+    pid = _ok(c.post("/api/muse-studio/projects", json={"title": "Đa đầu ra", "account_id": "acc_1"}))["id"]
+
+    # Đính kèm tài liệu .srt và âm thanh .mp3 vào chat đều hợp lệ
+    up_srt = _ok(c.post(f"/api/muse-studio/projects/{pid}/refs/upload", files={"file": ("sub.srt", b"1\n00:00:00,000 --> 00:00:02,000\nHi\n", "text/plain")}))
+    assert up_srt["type"] == "file"
+    up_mp3 = _ok(c.post(f"/api/muse-studio/projects/{pid}/refs/upload", files={"file": ("voice.mp3", b"ID3", "audio/mpeg")}))
+    assert up_mp3["type"] == "audio"
+
+    # Tạo ảnh trong chat: want_kinds={"image"}, lưu asset không đè vào merged_videos/segments, hứng luôn audio/file/card/options
+    img_path = env.tmp / "dog.webp"
+    img_path.write_bytes(b"RIFFwebp")
+    aud_path = env.tmp / "bark.mp3"
+    aud_path.write_bytes(b"ID3mp3")
+    doc_path = env.tmp / "script.md"
+    doc_path.write_text("# Script", encoding="utf-8")
+
+    def on_img(call, sid, base):
+        return _result(
+            sid, base,
+            files=[
+                {"local_path": str(img_path), "filename": "dog.webp", "sandbox_path": "sandbox://workspace/dog.webp",
+                 "seq": base + 2, "message_id": "m-img", "label": "Ảnh dog", "file_size": 8,
+                 "media_kind": "image", "mime": "image/webp", "preview_url": "/api/ai/muse/output?file=dog.webp"},
+                {"local_path": str(aud_path), "filename": "bark.mp3", "sandbox_path": "sandbox://workspace/bark.mp3",
+                 "seq": base + 3, "message_id": "m-aud", "label": "bark.mp3", "file_size": 6,
+                 "media_kind": "audio", "mime": "audio/mpeg", "preview_url": "/api/ai/muse/file?file=bark.mp3"},
+                {"local_path": str(doc_path), "filename": "script.md", "sandbox_path": "sandbox://workspace/script.md",
+                 "seq": base + 4, "message_id": "m-doc", "label": "script.md", "file_size": 8,
+                 "media_kind": "file", "mime": "text/markdown", "preview_url": "/api/ai/muse/file?file=script.md"},
+            ],
+            replies=[{"seq": base + 1, "message_id": "m-r", "text": "Đây nè 🐶", "options": ["Đổi nền thành công viên"]}],
+            cards=[{"id": "c1", "kind": "external_link", "title": "Xem thêm", "subtitle": "Tài liệu", "url": "https://example.com", "status": None, "seq": base + 5, "message_id": "m-c"}],
+        )
+
+    fake.next_send = on_img
+    _ok(c.post(f"/api/muse-studio/projects/{pid}/send-turn", json={"kind": "chat", "prompt": "tạo 1 ảnh dog"}), 202)
+    assert fake.sends[0]["want_kinds"] == {"image"}
+    p = _ok(c.get(f"/api/muse-studio/projects/{pid}"))
+    assert p["merged_videos"] == []  # ảnh/audio/file không bị lẫn vào thanh video
+    t = p["turns"][0]
+    assert [o["media_kind"] for o in t["outputs"]] == ["image", "audio", "file"]
+    assert all(o["role"] == "asset" for o in t["outputs"])
+    assert t["replies"][0]["options"] == ["Đổi nền thành công viên"]
+    assert len(t["cards"]) == 1 and t["cards"][0]["url"] == "https://example.com"
+
+    # Không cho gắn ảnh vào Đoạn / Bản gộp video
+    img_out_id = t["outputs"][0]["id"]
+    assert c.patch(f"/api/muse-studio/projects/{pid}/outputs/{img_out_id}", json={"role": "merged"}).status_code == 400
+
+    # Đưa ảnh Muse tạo vào kho ảnh tham chiếu dự án (1 click, không trùng nếu bấm 2 lần)
+    p2 = _ok(c.post(f"/api/muse-studio/projects/{pid}/outputs/{img_out_id}/use-as-ref"))
+    assert len(p2["reference_media"]) == 1 and p2["reference_media"][0]["type"] == "image"
+    p3 = _ok(c.post(f"/api/muse-studio/projects/{pid}/outputs/{img_out_id}/use-as-ref"))
+    assert len(p3["reference_media"]) == 1

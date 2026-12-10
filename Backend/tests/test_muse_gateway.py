@@ -247,7 +247,7 @@ class _FakeGW:
     def attachment_items(self, paths):
         return [{"type": "image", "path": p} for p in paths]
 
-    def send_items(self, items, node_id, session_id=None):
+    def send_items(self, items, node_id, session_id=None, in_reply_to=None):
         self.sent.append((items, session_id))
         return 1
 
@@ -484,3 +484,701 @@ def test_resolve_vm_retries_transient_503(monkeypatch):
     vm_id = g.resolve_vm("cookies", "ua", "token", wait_seconds=10)
     assert vm_id == "vm-123"
     assert len(calls) == 2
+
+
+def test_resolve_vm_progressive_backoff_and_fast_fail_on_429(monkeypatch):
+    sleeps = []
+    wakes = []
+    states = ["STARTING", "STARTING", "STARTING", "STARTING", "RUNNING"]
+
+    def fake_session_info(cookies, ua):
+        return {"vm_id": "vm-9", "vm_state": states.pop(0)}
+
+    monkeypatch.setattr(g, "session_info", fake_session_info)
+    monkeypatch.setattr(g, "wake_vm", lambda c, u, a, v: wakes.append(v))
+    monkeypatch.setattr(g.time, "sleep", lambda s: sleeps.append(round(s, 1)))
+    assert g.resolve_vm("hatch_sess=1", "UA", "tok", wait_seconds=90) == "vm-9"
+    assert wakes == ["vm-9"]
+    assert sleeps == [3.0, 5.0, 8.0, 12.0]
+
+    # HTTP 429 phải thoát ngay, không retry thêm gây nặng rate limit
+    sleeps.clear()
+    attempts = {"n": 0}
+
+    def fail_429(cookies, ua):
+        attempts["n"] += 1
+        raise g.MuseGatewayError(429, "rate limited")
+
+    monkeypatch.setattr(g, "session_info", fail_429)
+    with pytest.raises(g.MuseGatewayError) as exc_info:
+        g.resolve_vm("hatch_sess=1", "UA", "tok", wait_seconds=90)
+    assert exc_info.value.status == 429
+    assert attempts["n"] == 1
+    assert sleeps == []
+
+    # vm_state="UNKNOWN" (Meta trả về khi VM đã gán) phải trả vm_id ngay, không ngủ chờ 90s
+    sleeps.clear()
+    wakes.clear()
+    unknown_calls = {"n": 0}
+
+    def return_unknown(cookies, ua):
+        unknown_calls["n"] += 1
+        return {"vm_id": "vm-unknown-ready", "vm_state": "UNKNOWN"}
+
+    monkeypatch.setattr(g, "session_info", return_unknown)
+    assert g.resolve_vm("hatch_sess=1", "UA", "tok", wait_seconds=90) == "vm-unknown-ready"
+    assert unknown_calls["n"] == 1
+    assert sleeps == [] and wakes == []
+
+
+def test_auth_check_and_hatch_token_preserve_auth_on_429_and_5xx(monkeypatch):
+    class _Resp:
+        def __init__(self, status_code, body="", json_data=None):
+            self.status_code = status_code
+            self.text = body
+            self._json = json_data
+            self.cookies = type("C", (), {"jar": []})()
+
+        def json(self):
+            if self._json is None:
+                raise ValueError("not json")
+            return self._json
+
+    # auth_check: 429 & 503 -> MuseGatewayError; 401 -> MuseAuthError
+    monkeypatch.setattr(g.rq, "post", lambda *a, **kw: _Resp(429, "Too Many Requests"))
+    with pytest.raises(g.MuseGatewayError) as e429:
+        g.auth_check("hatch_sess=1", "UA")
+    assert e429.value.status == 429
+
+    monkeypatch.setattr(g.rq, "post", lambda *a, **kw: _Resp(503, "Unavailable"))
+    with pytest.raises(g.MuseGatewayError) as e503:
+        g.auth_check("hatch_sess=1", "UA")
+    assert e503.value.status == 503
+
+    monkeypatch.setattr(g.rq, "post", lambda *a, **kw: _Resp(401, "Unauthorized", {"ok": False}))
+    with pytest.raises(g.MuseAuthError):
+        g.auth_check("hatch_sess=1", "UA")
+
+    # hatch_token: 429 & 502 -> MuseGatewayError; 403 -> MuseAuthError
+    monkeypatch.setattr(g.rq, "post", lambda *a, **kw: _Resp(429, "Too Many Requests"))
+    with pytest.raises(g.MuseGatewayError) as h429:
+        g.hatch_token("hatch_sess=1", "UA", "acc", "vm-1")
+    assert h429.value.status == 429
+
+    monkeypatch.setattr(g.rq, "post", lambda *a, **kw: _Resp(502, "<html><body>Bad Gateway</body></html>"))
+    with pytest.raises(g.MuseGatewayError) as h502:
+        g.hatch_token("hatch_sess=1", "UA", "acc", "vm-1")
+    assert h502.value.status == 502 and "<" not in h502.value.detail
+
+    monkeypatch.setattr(g.rq, "post", lambda *a, **kw: _Resp(403, "Forbidden"))
+    with pytest.raises(g.MuseAuthError):
+        g.hatch_token("hatch_sess=1", "UA", "acc", "vm-1")
+
+
+def test_open_websocket_retries_429_once_and_sanitizes_error(monkeypatch):
+    sleeps = []
+    attempts = {"n": 0}
+
+    class _FailWS:
+        def connect(self, url, **kwargs):
+            attempts["n"] += 1
+            header_fn = next(iter((kwargs.get("curl_options") or {}).values()), None)
+            if callable(header_fn):
+                header_fn(b"HTTP/1.1 429 Too Many Requests\r\n")
+                header_fn(b"Retry-After: 7\r\n")
+            raise RuntimeError(
+                "Failed to perform, curl: (22) Refused WebSocket upgrade: 429 "
+                "auth_token=SECRET_TOKEN. See https://curl.se/libcurl/c/libcurl-errors.html first for more details."
+            )
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(g, "WebSocket", _FailWS)
+    monkeypatch.setattr(g.time, "sleep", lambda s: sleeps.append(s))
+
+    with pytest.raises(g.MuseGatewayError) as exc_info:
+        g._open_websocket("wss://hatch.metaaivm.com/v1/noise?vm_id=v&auth_token=SECRET_TOKEN", "UA", 20)
+    assert exc_info.value.status == 429
+    assert attempts["n"] == 2
+    assert sleeps == [7.0]
+    assert "429" in exc_info.value.detail
+    assert "curl:" not in exc_info.value.detail
+    assert "libcurl-errors" not in exc_info.value.detail
+    assert "SECRET_TOKEN" not in exc_info.value.detail
+
+
+def test_open_websocket_retries_503_with_wake_and_401_fails_fast(monkeypatch):
+    sleeps = []
+    wakes = []
+    attempts = {"n": 0}
+
+    class _FlakyWS:
+        def connect(self, url, **kwargs):
+            attempts["n"] += 1
+            if attempts["n"] <= 2:
+                raise RuntimeError("Failed to perform, curl: (22) Refused WebSocket upgrade: 503.")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(g, "WebSocket", _FlakyWS)
+    monkeypatch.setattr(g.time, "sleep", lambda s: sleeps.append(s))
+    ws = g._open_websocket("wss://hatch.metaaivm.com/v1/noise", "UA", 20, on_wake=lambda: wakes.append(1))
+    assert isinstance(ws, _FlakyWS)
+    assert attempts["n"] == 3 and wakes == [1] and sleeps == [2.0, 4.0]
+
+    # 401 -> MuseAuthError ngay, không retry
+    sleeps.clear()
+    auth_attempts = {"n": 0}
+
+    class _AuthFailWS:
+        def connect(self, url, **kwargs):
+            auth_attempts["n"] += 1
+            raise RuntimeError("Refused WebSocket upgrade: 401")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(g, "WebSocket", _AuthFailWS)
+    with pytest.raises(g.MuseAuthError):
+        g._open_websocket("wss://hatch.metaaivm.com/v1/noise", "UA", 20)
+    assert auth_attempts["n"] == 1 and sleeps == []
+
+
+def test_muse_gateway_bootstrap_cache_hit_and_refresh_on_stale_401(monkeypatch):
+    g.clear_bootstrap_cache()
+    counts = {"auth": 0, "vm": 0, "tok": 0, "ws": 0}
+
+    def fake_auth(cookies, ua):
+        counts["auth"] += 1
+        return {"ok": True, "access_token": f"acc-{counts['auth']}", "viewer_id": "v1", "_cookies": cookies}
+
+    def fake_vm(cookies, ua, access_token):
+        counts["vm"] += 1
+        return "vm-cached"
+
+    def fake_tok(cookies, ua, access_token, vm_id):
+        counts["tok"] += 1
+        return f"tok-{counts['tok']}"
+
+    class _NoisePeerWS:
+        def __init__(self):
+            self.peer = NoiseXX(initiator=False)
+            self.reply = None
+            self.closed = False
+
+        def send_bytes(self, data, timeout=None):
+            self.peer.read_message(data)
+            if self.reply is None:
+                self.reply = self.peer.write_message(b"")
+
+        def recv(self, timeout=None):
+            return self.reply, 0
+
+        def close(self):
+            self.closed = True
+
+    reject_first_cached = {"flag": False}
+
+    def fake_open_ws(url, ua, timeout, on_wake=None):
+        counts["ws"] += 1
+        if reject_first_cached["flag"] and "tok-1" in url:
+            raise g.MuseAuthError("expired cached token")
+        return _NoisePeerWS()
+
+    monkeypatch.setattr(g, "auth_check", fake_auth)
+    monkeypatch.setattr(g, "resolve_vm", fake_vm)
+    monkeypatch.setattr(g, "hatch_token", fake_tok)
+    monkeypatch.setattr(g, "_open_websocket", fake_open_ws)
+
+    try:
+        # Lần 1 (cold): gọi đủ 3 bước bootstrap
+        gw1 = g.MuseGateway("hatch_sess=cache_test_1", "UA")
+        gw1.close()
+        assert (counts["auth"], counts["vm"], counts["tok"], counts["ws"]) == (1, 1, 1, 1)
+
+        # Lần 2 (warm): trúng cache -> 0 lần gọi auth_check / resolve_vm / hatch_token
+        gw2 = g.MuseGateway("hatch_sess=cache_test_1", "UA")
+        gw2.close()
+        assert (counts["auth"], counts["vm"], counts["tok"], counts["ws"]) == (1, 1, 1, 2)
+
+        # Lần 3: token trong cache bị 401 -> tự xóa cache, lấy token mới và kết nối thành công
+        reject_first_cached["flag"] = True
+        gw3 = g.MuseGateway("hatch_sess=cache_test_1", "UA")
+        gw3.close()
+        assert (counts["auth"], counts["vm"], counts["tok"], counts["ws"]) == (2, 2, 2, 4)
+
+        # Kiểm tra _jwt_ttl đọc đúng hạn exp
+        exp_ts = int(g.time.time()) + 180
+        payload_b64 = base64.urlsafe_b64encode(json.dumps({"exp": exp_ts}).encode()).decode().rstrip("=")
+        ttl = g._jwt_ttl(f"eyJhbGciOiJub25lIn0.{payload_b64}.sig", 600)
+        assert 100 <= ttl <= 125
+        assert g._jwt_ttl("opaque-token", 600) == 600
+    finally:
+        g.clear_bootstrap_cache()
+
+
+def test_service_429_shows_clean_message_and_keeps_account_active(tmp_path, monkeypatch):
+    from app.ai.muse import service as svc_mod
+    from app.ai.muse.accounts import MuseAccountStore
+
+    store = MuseAccountStore(tmp_path)
+    acc = store.add_account(viewer_id="111", cookies="hatch_sess=x", ua="UA", partition=str(tmp_path / "p"), cdp_port=9300)
+    svc = svc_mod.MuseService()
+    monkeypatch.setattr(svc_mod.MuseService, "get_store", staticmethod(lambda: store))
+    monkeypatch.setattr(svc, "get_config", lambda: {"timeout_seconds": 120})
+    msg_429 = "Gateway Muse đang giới hạn tần suất (HTTP 429). Đợi 1–2 phút rồi thử lại."
+    monkeypatch.setattr(svc, "_connect", lambda a: (_ for _ in ()).throw(g.MuseGatewayError(429, msg_429)))
+
+    res = svc.send_session_turn(acc["id"], None, "ghép giúp tôi đoạn 1 và 2")
+    assert not res.ok and not res.sent
+    assert res.error == msg_429
+    assert "gateway status=" not in res.error
+    assert store.get_account(acc["id"])["status"] == "active"
+
+
+def _make_noise_peer_ws():
+    class _NoisePeerWS:
+        def __init__(self):
+            self.peer = NoiseXX(initiator=False)
+            self.reply = None
+
+        def send_bytes(self, data, timeout=None):
+            self.peer.read_message(data)
+            if self.reply is None:
+                self.reply = self.peer.write_message(b"")
+
+        def recv(self, timeout=None):
+            return self.reply, 0
+
+        def close(self):
+            pass
+
+    return _NoisePeerWS()
+
+
+def test_muse_gateway_singleflight_bootstrap_avoids_thundering_herd(monkeypatch):
+    import threading
+    import time
+
+    g.clear_bootstrap_cache()
+    counts = {"auth": 0, "vm": 0, "tok": 0, "ws": 0}
+    lock = threading.Lock()
+    barrier = threading.Barrier(4)
+
+    def fake_auth(cookies, ua):
+        time.sleep(0.05)
+        with lock:
+            counts["auth"] += 1
+        return {"ok": True, "access_token": "acc-sf", "viewer_id": "v1", "_cookies": cookies}
+
+    def fake_vm(cookies, ua, access_token):
+        with lock:
+            counts["vm"] += 1
+        return "vm-sf"
+
+    def fake_tok(cookies, ua, access_token, vm_id):
+        with lock:
+            counts["tok"] += 1
+        return "tok-sf"
+
+    def fake_open_ws(url, ua, timeout, on_wake=None):
+        with lock:
+            counts["ws"] += 1
+        return _make_noise_peer_ws()
+
+    monkeypatch.setattr(g, "auth_check", fake_auth)
+    monkeypatch.setattr(g, "resolve_vm", fake_vm)
+    monkeypatch.setattr(g, "hatch_token", fake_tok)
+    monkeypatch.setattr(g, "_open_websocket", fake_open_ws)
+
+    errors = []
+
+    def worker():
+        try:
+            barrier.wait()
+            gw = g.MuseGateway("hatch_sess=singleflight_test", "UA")
+            gw.close()
+        except BaseException as exc:
+            errors.append(exc)
+
+    try:
+        threads = [threading.Thread(target=worker) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=5)
+        assert not errors
+        assert (counts["auth"], counts["vm"], counts["tok"]) == (1, 1, 1)
+        assert counts["ws"] == 4
+    finally:
+        g.clear_bootstrap_cache()
+
+
+def test_muse_gateway_cold_bootstrap_reuses_single_http_session(monkeypatch):
+    g.clear_bootstrap_cache()
+    sessions = []
+
+    class _FakeCookies:
+        def __init__(self):
+            self.clears = 0
+            self.jar = []
+
+        def clear(self):
+            self.clears += 1
+
+    class _Resp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+            self.text = json.dumps(data)
+            self.cookies = _FakeCookies()
+
+        def json(self):
+            return self._data
+
+    class _FakeSession:
+        def __init__(self, impersonate=None):
+            self.impersonate = impersonate
+            self.cookies = _FakeCookies()
+            self.calls = []
+            self.closed = False
+            sessions.append(self)
+
+        def post(self, url, **kw):
+            self.calls.append(("POST", url))
+            if url.endswith("/api/auth/check"):
+                return _Resp(200, {"ok": True, "access_token": "acc-1", "viewer_id": "v9"})
+            if url.endswith("/api/hatch/token"):
+                return _Resp(200, {"token": "tok-keepalive"})
+            raise AssertionError(url)
+
+        def get(self, url, **kw):
+            self.calls.append(("GET", url))
+            return _Resp(200, {"vm_id": "vm-keepalive", "vm_state": "UNKNOWN"})
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(g.rq, "Session", _FakeSession)
+    monkeypatch.setattr(g, "_open_websocket", lambda url, ua, timeout, on_wake=None: _make_noise_peer_ws())
+
+    try:
+        gw = g.MuseGateway("hatch_sess=keepalive_test", "UA")
+        gw.close()
+        assert len(sessions) == 1
+        s = sessions[0]
+        assert s.closed is True
+        assert s.impersonate == g.IMPERSONATE
+        assert len(s.calls) == 3
+        assert s.cookies.clears == 3
+    finally:
+        g.clear_bootstrap_cache()
+
+
+def test_wait_for_result_progressive_polling_and_early_finish(monkeypatch):
+    # 1. Progressive polling (2s -> 4s -> 6s) + limit=50
+    clock = [0.0]
+    sleeps = []
+    limits = []
+    monkeypatch.setattr(g.time, "time", lambda: clock[0])
+
+    def fake_sleep(s):
+        sleeps.append(round(s, 1))
+        clock[0] += s
+
+    monkeypatch.setattr(g.time, "sleep", fake_sleep)
+
+    class _SlowGW:
+        def history(self, session_id=None, limit=20):
+            limits.append(limit)
+            if clock[0] >= 110:
+                return [_ev(12, "delta.presentation", status=None, data={"videos": [{"path": "sandbox://workspace/v.mp4", "mime": "video/mp4"}]})]
+            return [_ev(11, "message.user", "p", status=None)]
+
+    res = g.wait_for_result(_SlowGW(), "s", 10, want={"video"}, timeout=300, settle=0)
+    assert not res.timed_out and len(res.resources) == 1
+    assert set(limits) == {50}
+    assert sleeps[0] == 1.5 and 4.0 in sleeps and 6.0 in sleeps
+
+    # 2. Region / storyboard reject -> dừng sớm sau ~10s im lặng thay vì 180s
+    clock[0] = 0.0
+    gw_reject = _FakeHistoryGW([[_ev(12, text="Video generation is not available in your region. Here is a storyboard.")]])
+    res_rej = g.wait_for_result(gw_reject, "s", 10, want={"video"}, timeout=600, settle=20, reply_grace=180)
+    assert not res_rej.timed_out and clock[0] <= 20.0
+
+    # 3. Câu hỏi làm rõ (kết thúc '?') -> dừng sớm ~25s thay vì 180s
+    clock[0] = 0.0
+    gw_q = _FakeHistoryGW([[_ev(12, text="Bạn muốn phong cách hoạt hình hay tả thực?")]])
+    res_q = g.wait_for_result(gw_q, "s", 10, want={"video"}, timeout=600, settle=20, reply_grace=180)
+    assert not res_q.timed_out and 25.0 <= clock[0] <= 40.0
+
+    # 4. Tin tiến độ ("Đang tạo video...") KHÔNG bị cắt sớm ở 25s — chờ tiếp cho tới khi video ra ở giây 60
+    clock[0] = 0.0
+
+    class _ProgressThenVideoGW:
+        def history(self, session_id=None, limit=20):
+            evs = [_ev(12, text="Mình đang tạo video 10 giây cho bạn, chờ chút nhé!")]
+            if clock[0] >= 60:
+                evs.append(_ev(13, "delta.presentation", status=None, data={"videos": [{"path": "sandbox://workspace/done.mp4", "mime": "video/mp4"}]}))
+            return evs
+
+    res_prog = g.wait_for_result(_ProgressThenVideoGW(), "s", 10, want={"video"}, timeout=600, settle=0, reply_grace=180)
+    assert not res_prog.timed_out and len(res_prog.resources) == 1 and clock[0] >= 60.0
+
+
+def test_download_cleans_up_part_file_on_error(tmp_path):
+    gw = g.MuseGateway.__new__(g.MuseGateway)
+
+    def fail_request(method, body=None, query=None, timeout=30, route=None, sink=None):
+        sink(b"partial-bytes")
+        raise ConnectionError("network drop mid-download")
+
+    gw.request = fail_request
+    dest = tmp_path / "clip.mp4"
+    with pytest.raises(ConnectionError):
+        gw.download("sandbox://workspace/clip.mp4", str(dest))
+    assert not dest.exists()
+    assert not (tmp_path / "clip.mp4.part").exists()
+
+
+def test_service_reconnect_backoff_auth_fail_fast_and_check_account_429(tmp_path, monkeypatch):
+    from app.ai.muse import service as svc_mod
+    from app.ai.muse.accounts import MuseAccountStore
+
+    store = MuseAccountStore(tmp_path)
+    acc = store.add_account(viewer_id="111", cookies="hatch_sess=x", ua="UA", partition=str(tmp_path / "p"), cdp_port=9300)
+    svc = svc_mod.MuseService()
+    monkeypatch.setattr(svc_mod.MuseService, "get_store", staticmethod(lambda: store))
+    monkeypatch.setattr(svc, "get_config", lambda: {"timeout_seconds": 120})
+    monkeypatch.setattr(svc, "get_download_dir", lambda: tmp_path)
+
+    # 1. send_session_turn: rớt wait -> lần reconnect 1 gặp 503 -> lần 2 thành công (backoff 5s, 10s; 0 gửi lại)
+    sleeps = []
+    monkeypatch.setattr(svc_mod.time, "sleep", lambda s: sleeps.append(round(s, 1)))
+    _FakeGW.instances = []
+    connect_calls = {"n": 0}
+
+    def flaky_connect(a):
+        connect_calls["n"] += 1
+        if connect_calls["n"] == 2:
+            raise g.MuseGatewayError(503, "temporary 503")
+        return _FakeGW()
+
+    wait_calls = {"n": 0}
+
+    def wait_drop_once(gw, session_id, baseline, **kw):
+        wait_calls["n"] += 1
+        if wait_calls["n"] == 1:
+            raise ConnectionError("dropped")
+        r = g.ChatResult(session_id=session_id, baseline_seq=baseline, reply_text="Xong")
+        r.resources = [{"path": "sandbox://workspace/v.mp4", "mime": "video/mp4", "seq": 9, "message_id": "m9"}]
+        return r
+
+    monkeypatch.setattr(svc, "_connect", flaky_connect)
+    monkeypatch.setattr(svc_mod, "wait_for_result", wait_drop_once)
+    res = svc.send_session_turn(acc["id"], None, "tạo đoạn 1")
+    assert res.ok and res.sent and len(res.files) == 1
+    assert sleeps == [5.0, 10.0]
+    assert sum(len(gw.sent) for gw in _FakeGW.instances) == 1
+
+    # 2. _generate_http: MuseAuthError lúc chờ phải thoát ngay, không retry 3 lần
+    sleeps.clear()
+    _FakeGW.instances = []
+    monkeypatch.setattr(svc, "_connect", lambda a: _FakeGW())
+    monkeypatch.setattr(svc_mod, "wait_for_result", lambda *a, **kw: (_ for _ in ()).throw(g.MuseAuthError("expired")))
+    res_auth = svc.generate_video(MuseGenerateRequest(prompt="test"))
+    assert not res_auth.ok and svc_mod.NOT_LOGGED_MARK in res_auth.error
+    assert sleeps == []
+    assert store.get_account(acc["id"])["status"] == "error"
+
+    # 3. check_account: 429 báo gọn e.detail, không in "gateway status=429:"
+    msg_429 = "Muse đang giới hạn tần suất (auth/check HTTP 429) — đợi 1–2 phút rồi thử lại."
+    monkeypatch.setattr(svc_mod, "auth_check", lambda c, u: (_ for _ in ()).throw(g.MuseGatewayError(429, msg_429)))
+    with pytest.raises(RuntimeError) as exc_info:
+        svc.check_account(acc["id"])
+    assert str(exc_info.value) == msg_429
+    assert "gateway status=" not in str(exc_info.value)
+
+
+def test_noise_cipher_caches_aead():
+    from app.ai.muse.noise_xx import CipherState
+
+    key = b"\x01" * 32
+    enc, dec = CipherState(key), CipherState(key)
+    aead_obj = enc._aead
+    assert aead_obj is not None
+    for i in range(4):
+        ct = enc.encrypt(b"ad", f"msg-{i}".encode())
+        assert dec.decrypt(b"ad", ct) == f"msg-{i}".encode()
+    assert enc._aead is aead_obj
+
+
+def test_wait_for_result_uses_server_session_status_and_streams_live_updates(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(g.time, "time", lambda: clock[0])
+    monkeypatch.setattr(g.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+
+    # 1. Chat "hi": server báo running rồi chuyển completed -> chốt nhanh (~6s), đẩy live update ngay
+    updates = []
+    progress_msgs = []
+
+    class _FastChatGW:
+        def history(self, session_id=None, limit=20):
+            if clock[0] < 3.0:
+                return [_ev(11, "message.user", "hi", status=None)]
+            return [_ev(11, "message.user", "hi", status=None), _ev(12, text="Hi! Mình đây 👋")]
+
+        def session_status(self, session_id):
+            return "running" if clock[0] < 4.5 else "completed"
+
+    res = g.wait_for_result(
+        _FastChatGW(), "sess-chat", 10, want=set(), timeout=600, settle=20,
+        on_progress=progress_msgs.append, on_update=lambda r: updates.append(list(r.reply_items)),
+    )
+    assert not res.timed_out and res.reply_text == "Hi! Mình đây 👋"
+    assert clock[0] <= 10.0  # chốt ngay sau khi server completed, không chờ đủ 20s settle
+    assert any(u and u[0]["text"] == "Hi! Mình đây 👋" for u in updates)
+    assert all("Hi! Mình đây" not in m for m in progress_msgs)  # tiến trình gọn, không nhân đôi nội dung chat
+
+    # 2. Chờ video (want={"video"}), nhưng Muse chỉ trả chữ ngắn và server báo completed -> thoát nhanh, không treo 180s
+    clock[0] = 0.0
+    res_plain = g.wait_for_result(_FastChatGW(), "sess-chat", 10, want={"video"}, timeout=600, settle=20, reply_grace=180)
+    assert not res_plain.timed_out and res_plain.reply_text == "Hi! Mình đây 👋"
+    assert clock[0] <= 10.0
+
+    # 3. Muse báo đang tạo video (running -> có video ở giây 40 -> completed ở giây 42): không cắt sớm, xong chốt nhanh (~4s)
+    clock[0] = 0.0
+
+    class _VideoTurnGW:
+        def history(self, session_id=None, limit=20):
+            evs = [_ev(11, "message.user", "tạo đoạn 2", status=None),
+                   _ev(12, text="Rõ rồi — mình tạo video 10 giây cho bạn.")]
+            if clock[0] >= 40.0:
+                evs.append(_ev(13, "delta.presentation", status=None,
+                               data={"videos": [{"path": "sandbox://workspace/seg2.mp4", "mime": "video/mp4"}]}))
+                evs.append(_ev(14, text="Xong rồi nè!"))
+            return evs
+
+        def session_status(self, session_id):
+            return "running" if clock[0] < 42.0 else "completed"
+
+    res_vid = g.wait_for_result(_VideoTurnGW(), "sess-vid", 10, want={"video"}, timeout=600, settle=55, reply_grace=180)
+    assert not res_vid.timed_out and len(res_vid.resources) == 1
+    assert 42.0 <= clock[0] <= 52.0  # không chờ oan thêm 55s sau khi server đã completed!
+
+
+def test_collect_events_parses_images_audio_files_cards_and_quick_options():
+    evs = [
+        {
+            "seq": 21, "event_name": "message.assistant",
+            "payload": {
+                "message_id": "m-opt", "status": "completed",
+                "display_text": "Bạn chọn phong cách nào? [[hatch_widget:w1]]",
+                "widgets": [{"widget_id": "w1", "kind": "option", "data": {"options": ["Hoạt hình", "Tả thực"]}}],
+            },
+        },
+        {
+            "seq": 22, "event_name": "delta.presentation",
+            "payload": {
+                "message_id": "m-img", "kind": "image", "display_text": "Ảnh dog",
+                "data": {"images": [{"path": "sandbox://workspace/imagine_media/dog.webp", "mime": "image/webp", "label": "Ảnh dog", "byte_len": 12345}]},
+            },
+        },
+        {
+            "seq": 23, "event_name": "delta.presentation",
+            "payload": {
+                "message_id": "m-aud", "kind": "file", "display_text": "Voice",
+                "data": {"file": {"path": "sandbox://workspace/out/voice.mp3", "mime": "audio/mpeg", "label": "voice.mp3"}},
+            },
+        },
+        {
+            "seq": 24, "event_name": "delta.presentation",
+            "payload": {
+                "message_id": "m-doc", "kind": "file", "display_text": "Subtitles",
+                "data": {"file": {"path": "sandbox://workspace/out/subs.srt", "label": "subs.srt"}},
+            },
+        },
+        {
+            "seq": 25, "event_name": "delta.presentation",
+            "payload": {
+                "id": "bt-1", "message_id": "m-bt1", "kind": "browser_task",
+                "display_text": "Đang mở trang",
+                "data": {"status": "running", "current_site": {"page_title": "Wikipedia", "domain": "wikipedia.org", "url": "https://wikipedia.org"}},
+            },
+        },
+        {
+            "seq": 26, "event_name": "delta.presentation",
+            "payload": {
+                "id": "bt-1", "message_id": "m-bt2", "kind": "browser_task",
+                "display_text": "Task completed",
+                "data": {"activity_title_source": "state", "display_state": "Hoàn tất", "current_site": {"page_title": "Wikipedia", "domain": "wikipedia.org", "url": "https://wikipedia.org"}},
+            },
+        },
+        {
+            "seq": 27, "event_name": "delta.presentation",
+            "payload": {
+                "message_id": "m-link", "kind": "external_link",
+                "display_text": "\u2068Tài liệu tham khảo\u2069",
+                "data": {"url": "https://example.com/guide", "subtitle": "Hướng dẫn chi tiết"},
+            },
+        },
+        {
+            "seq": 28, "event_name": "delta.presentation",
+            "payload": {
+                "message_id": "m-xss", "kind": "external_link",
+                "display_text": "Link nguy hiểm",
+                "data": {"url": "javascript:alert(1)"},
+            },
+        },
+    ]
+    r = g.collect_events(evs, 20, g.ChatResult(session_id="s", baseline_seq=20))
+    # Text sạch widget tag + giữ options
+    assert r.reply_items == [{"seq": 21, "message_id": "m-opt", "text": "Bạn chọn phong cách nào?", "options": ["Hoạt hình", "Tả thực"]}]
+    # Nhận diện đúng 3 loại media/file khác video
+    assert [g.guess_media_kind(x) for x in r.resources] == ["image", "audio", "file"]
+    # browser_task cùng id chỉ giữ bản mới nhất (seq=26), external_link bỏ Unicode isolate, chặn javascript: URL
+    assert len(r.cards) == 3
+    bt = next(c for c in r.cards if c["id"] == "bt-1")
+    assert bt["seq"] == 26 and bt["title"] == "Wikipedia" and bt["status"] == "Hoàn tất"
+    ext = next(c for c in r.cards if c["kind"] == "external_link" and c["url"])
+    assert ext["title"] == "Tài liệu tham khảo" and ext["url"] == "https://example.com/guide"
+    xss = next(c for c in r.cards if c["title"] == "Link nguy hiểm")
+    assert xss["url"] is None
+
+
+def test_send_session_turn_downloads_images_audio_files_and_cards(tmp_path, monkeypatch):
+    from app.ai.muse import service as svc_mod
+    from app.ai.muse.accounts import MuseAccountStore
+
+    store = MuseAccountStore(tmp_path)
+    acc = store.add_account(viewer_id="111", cookies="hatch_sess=x", ua="UA", partition=str(tmp_path / "p"), cdp_port=9300)
+    svc = svc_mod.MuseService()
+    monkeypatch.setattr(svc_mod.MuseService, "get_store", staticmethod(lambda: store))
+    monkeypatch.setattr(svc, "get_config", lambda: {"timeout_seconds": 120})
+    monkeypatch.setattr(svc, "get_download_dir", lambda: tmp_path / "videos")
+    monkeypatch.setattr(svc_mod, "MUSE_OUTPUT_DIR", tmp_path / "images")
+    monkeypatch.setattr(svc_mod, "MUSE_FILES_DIR", tmp_path / "files")
+    _FakeGW.instances = []
+    monkeypatch.setattr(svc, "_connect", lambda a: _FakeGW())
+
+    def fake_wait(gw, session_id, baseline, **kw):
+        assert kw["want"] == {"image"}
+        r = g.ChatResult(session_id=session_id, baseline_seq=baseline, reply_text="Đây nè 🐶")
+        r.reply_items = [{"seq": 6, "message_id": "m-r", "text": "Đây nè 🐶", "options": ["Tạo biến thể khác"]}]
+        r.resources = [
+            {"path": "sandbox://workspace/imagine_media/dog.webp", "mime": "image/webp", "seq": 7, "message_id": "m-img", "label": "Ảnh dog"},
+            {"path": "sandbox://workspace/out/bark.mp3", "mime": "audio/mpeg", "seq": 8, "message_id": "m-aud", "label": "bark.mp3"},
+            {"path": "sandbox://workspace/out/notes.md", "mime": "text/markdown", "seq": 9, "message_id": "m-doc", "label": "notes.md"},
+        ]
+        r.cards = [{"id": "", "kind": "external_link", "title": "Docs", "subtitle": None, "url": "https://example.com", "status": None, "seq": 10, "message_id": "m-c"}]
+        return r
+
+    monkeypatch.setattr(svc_mod, "wait_for_result", fake_wait)
+    res = svc.send_session_turn(acc["id"], None, "tạo 1 ảnh dog", want_kinds={"image"})
+    assert res.ok and len(res.files) == 3 and len(res.cards) == 1
+    assert [f["media_kind"] for f in res.files] == ["image", "audio", "file"]
+    assert res.files[0]["preview_url"].startswith("/api/ai/muse/output?file=")
+    assert res.files[1]["preview_url"].startswith("/api/ai/muse/file?file=")
+    assert res.files[2]["filename"].endswith(".md")

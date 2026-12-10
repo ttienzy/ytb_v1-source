@@ -19,7 +19,8 @@ TurnKind = Literal["segment", "chat", "edit"]
 # sending: đang chuẩn bị, CHƯA gửi (chưa tốn lượt) · waiting: đã ghi biên nhận, đang/đã gửi và chờ Muse
 # done · error · interrupted: app tắt giữa lúc waiting -> chỉ được "Đọc lại kết quả từ chat"
 TurnStatus = Literal["sending", "waiting", "done", "error", "interrupted"]
-OutputRole = Literal["segment", "merged", "unassigned"]
+MediaKind = Literal["video", "image", "audio", "file"]
+OutputRole = Literal["segment", "merged", "unassigned", "asset"]
 
 
 def clamp_seconds(v) -> int:
@@ -34,7 +35,7 @@ class ReferenceMedia(BaseModel):
     id: str
     name: str = ""
     path: str
-    type: Literal["image", "video"] = "image"
+    type: MediaKind = "image"
     preview_url: str = ""
     size: int = 0
 
@@ -66,12 +67,29 @@ class MergedVideo(MediaFile):
 class TurnOutput(MediaFile):
     role: OutputRole = "unassigned"
     assigned_segment_id: Optional[str] = None
+    media_kind: MediaKind = "video"
+    mime: str = ""
+    label: str = ""
 
 
 class TurnReply(BaseModel):
     seq: int = 0
     message_id: str = ""
     text: str = ""
+    options: list[str] = Field(default_factory=list)
+
+
+class TurnCard(BaseModel):
+    """Thẻ presentation không phải file (liên kết ngoài, Space build, tác vụ trình duyệt…)."""
+
+    id: str = ""
+    kind: str = "card"
+    title: str = ""
+    subtitle: Optional[str] = None
+    url: Optional[str] = None
+    status: Optional[str] = None
+    seq: int = 0
+    message_id: str = ""
 
 
 class StudioSegment(BaseModel):
@@ -104,6 +122,7 @@ class StudioTurn(BaseModel):
     last_seq: int = 0
     replies: list[TurnReply] = Field(default_factory=list)
     outputs: list[TurnOutput] = Field(default_factory=list)
+    cards: list[TurnCard] = Field(default_factory=list)
     error: Optional[str] = None
     created_at: str = ""
     finished_at: Optional[str] = None

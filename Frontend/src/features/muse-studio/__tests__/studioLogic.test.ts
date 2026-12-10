@@ -8,6 +8,7 @@ import {
   analyzeSegmentDialogue,
   buildQuoteSummary,
   countSyllables,
+  formatFileSize,
   loadedAccounts,
   otherRunningProjects,
   pageView,
@@ -159,4 +160,17 @@ test('pageView: đang tải KHÁC chưa có dự án (không báo nhầm "Chưa 
   assert.equal(pageView({ projects: [] }, false, false), 'empty')
   assert.equal(pageView({ projects: [1] }, false, false), 'pick') // mở dự án lỗi: chọn lại, không nói "chưa có"
   assert.equal(pageView({ projects: [1] }, true, false), 'project')
+})
+
+test('đa đầu ra: buildQuoteSummary cho ảnh/âm thanh/tệp và formatFileSize', () => {
+  const p = project()
+  const imgOut = { ...version('i1', 1, 5, 0), role: 'asset', assigned_segment_id: null, media_kind: 'image', label: 'Ảnh dog', filename: 'dog.webp' } as TurnOutput
+  const audOut = { ...version('a1', 1, 6, 0), role: 'asset', assigned_segment_id: null, media_kind: 'audio', label: 'bark.mp3', filename: 'bark.mp3' } as TurnOutput
+  const fileOut = { ...version('f1', 1, 7, 0), role: 'asset', assigned_segment_id: null, media_kind: 'file', label: 'subs.srt', filename: 'subs.srt' } as TurnOutput
+  assert.equal(buildQuoteSummary(p, imgOut), '↪ Đang sửa ảnh “Ảnh dog”')
+  assert.equal(buildQuoteSummary(p, audOut), '↪ Trả lời âm thanh “bark.mp3”')
+  assert.equal(buildQuoteSummary(p, fileOut), '↪ Trả lời tệp “subs.srt”')
+  assert.equal(formatFileSize(512), '512 B')
+  assert.equal(formatFileSize(349350), '341 KB')
+  assert.equal(formatFileSize(6584216), '6.3 MB')
 })

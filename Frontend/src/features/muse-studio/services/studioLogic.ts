@@ -164,8 +164,19 @@ export function formatSeconds(sec: number | null | undefined): string {
   return `${Math.round(sec * 10) / 10}s`
 }
 
-/** Nhãn thanh trích dẫn: "↪ Đang sửa Đoạn 3 · v1 (10.1s)". */
+export function formatFileSize(bytes: number | null | undefined): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return ''
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${bytes} B`
+}
+
+/** Nhãn thanh trích dẫn: "↪ Đang sửa Đoạn 3 · v1 (10.1s)" hoặc ảnh/tệp. */
 export function buildQuoteSummary(project: MuseStudioProject, output: TurnOutput): string {
+  const kind = output.media_kind ?? 'video'
+  if (kind === 'image') return `↪ Đang sửa ảnh “${(output.label || output.filename || 'ảnh').slice(0, 48)}”`
+  if (kind === 'audio') return `↪ Trả lời âm thanh “${(output.label || output.filename || 'audio').slice(0, 48)}”`
+  if (kind === 'file') return `↪ Trả lời tệp “${(output.label || output.filename || 'tệp').slice(0, 48)}”`
   const dur = formatSeconds(output.duration_sec)
   for (const seg of project.segments) {
     const v = seg.versions.find((x) => x.id === output.id)

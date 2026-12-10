@@ -75,6 +75,9 @@ export const syncChat = (id: string, turnId?: string) =>
     json('POST', turnId ? { turn_id: turnId } : {}), 'Không đọc lại được chat Muse')
 export const reassignOutput = (id: string, outId: string, body: { role: 'segment' | 'merged'; segment_id?: string | null; set_active?: boolean }) =>
   call<MuseStudioProject>(`/projects/${encodeURIComponent(id)}/outputs/${encodeURIComponent(outId)}`, json('PATCH', body))
+export const useOutputAsRef = (id: string, outId: string) =>
+  call<MuseStudioProject>(`/projects/${encodeURIComponent(id)}/outputs/${encodeURIComponent(outId)}/use-as-ref`, json('POST'),
+    'Không thêm được vào ảnh tham chiếu')
 export const resetSession = (id: string, accountId?: string) =>
   call<MuseStudioProject>(`/projects/${encodeURIComponent(id)}/reset-session`,
     json('POST', { confirm: true, account_id: accountId ?? null }))

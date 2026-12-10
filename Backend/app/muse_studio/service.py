@@ -38,6 +38,7 @@ from app.muse_studio.schemas import (
     SendTurnRequest,
     StudioSegment,
     StudioTurn,
+    TurnCard,
     TurnOutput,
     TurnReply,
     clamp_seconds,
@@ -47,6 +48,26 @@ log = logging.getLogger(__name__)
 
 # Muse báo đang làm tiếp / ráp bản gộp -> chờ chat im lặng lâu hơn trước khi chốt lượt.
 MERGE_KEYWORDS = ("ráp", "gộp", "ghép", "hoàn chỉnh", "một mạch", "full", "merged", "stitch", "combine")
+# Nhận diện loại đầu ra người dùng yêu cầu trong ô chat tự do (tránh chờ video 180s khi chỉ hỏi chữ hoặc tạo ảnh/file).
+VIDEO_INTENT_KEYWORDS = (
+    "video", "clip", "đoạn", "cảnh", "ráp", "gộp", "ghép", "dựng", "render", "giây",
+    "merge", "stitch", "combine",
+)
+IMAGE_INTENT_KEYWORDS = (
+    "ảnh", "hình", "tranh", "vẽ", "storyboard", "poster", "thumbnail", "logo", "banner",
+    "image", "photo", "picture", "draw", "illustrat",
+)
+AUDIO_INTENT_KEYWORDS = (
+    "nhạc", "âm thanh", "giọng", "lồng tiếng", "audio", "voice", "mp3", "wav", "sfx", "sound", "song", "music",
+)
+FILE_INTENT_KEYWORDS = (
+    "file", "tệp", "tài liệu", "pdf", "srt", "phụ đề", "csv", "excel", "json", "markdown", "docx", "xlsx", "zip",
+    "xuất file", "tải về", "download",
+)
+GENERIC_MEDIA_INTENT_KEYWORDS = (
+    "tạo", "chỉnh", "sửa", "làm lại", "xuất", "export", "ánh sáng",
+    "generate", "create", "edit", "remake", "redo", "fix",
+)
 SETTLE_FIRST = 20
 SETTLE_LONG = 55
 SETTLE_AFTER_TWO_VIDEOS = 25
@@ -75,7 +96,7 @@ def _claim(pid: str, job: str) -> None:
         if pid in _ACTIVE:
             raise StudioError(409, "Dự án đang chạy một lượt khác — chờ Muse trả xong rồi gửi tiếp.")
         _ACTIVE[pid] = job
-        _PROGRESS[pid] = {"job": job, "message": "Đang chuẩn bị…", "started_at": time.time()}
+        _PROGRESS[pid] = {"job": job, "message": "Đang chuẩn bị…", "started_at": time.time(), "replies": []}
 
 
 def _release(pid: str) -> None:
@@ -88,6 +109,22 @@ def _set_progress(pid: str, message: str) -> None:
     with _GUARD:
         if pid in _PROGRESS:
             _PROGRESS[pid]["message"] = (message or "")[:500]
+
+
+def _set_live_replies(pid: str, items: list[dict]) -> None:
+    cleaned = [
+        {
+            "seq": int(it.get("seq") or 0),
+            "message_id": str(it.get("message_id") or ""),
+            "text": str(it.get("text") or ""),
+            "options": list(it.get("options") or []),
+        }
+        for it in (items or [])
+        if str(it.get("text") or "").strip()
+    ]
+    with _GUARD:
+        if pid in _PROGRESS:
+            _PROGRESS[pid]["replies"] = cleaned
 
 
 def active_jobs() -> dict[str, Any]:
@@ -103,6 +140,11 @@ def active_jobs() -> dict[str, Any]:
 def active_turn_ids() -> set[str]:
     with _GUARD:
         return set(_ACTIVE.values())
+
+
+def _is_active_project(pid: str) -> bool:
+    with _GUARD:
+        return pid in _ACTIVE
 
 
 def startup() -> None:
@@ -182,9 +224,23 @@ def _switch_account(p: MuseStudioProject, account_id: str, label: str) -> None:
 def _view(project: MuseStudioProject) -> dict[str, Any]:
     data = project.model_dump(mode="json")
     with _GUARD:
-        prog = dict(_PROGRESS.get(project.id) or {})
+        raw = _PROGRESS.get(project.id)
+        prog = dict(raw) if raw else {}
+    live_replies = list(prog.pop("replies", None) or [])
     if prog:
         prog["elapsed_seconds"] = int(time.time() - prog.pop("started_at", time.time()))
+        if live_replies and prog.get("job") != "sync":
+            target_turn = next((t for t in data["turns"] if t.get("id") == prog.get("job")), None)
+            if target_turn is not None:
+                seen = {(int(r.get("seq") or 0), r.get("message_id") or "") for r in target_turn.get("replies") or []}
+                merged = list(target_turn.get("replies") or [])
+                for it in live_replies:
+                    key = (int(it.get("seq") or 0), it.get("message_id") or "")
+                    if key not in seen:
+                        merged.append(it)
+                        seen.add(key)
+                merged.sort(key=lambda r: int(r.get("seq") or 0))
+                target_turn["replies"] = merged
     data["active_progress"] = prog or None
     return data
 
@@ -393,23 +449,39 @@ def _turn_label(project: MuseStudioProject, turn: StudioTurn) -> str:
 
 
 def _media_fields(f: dict, turn_id: str) -> dict[str, Any]:
+    kind = str(f.get("media_kind") or "video")
+    if kind not in ("video", "image", "audio", "file"):
+        kind = "video"
+    preview_url = f.get("preview_url")
+    if not preview_url:
+        if kind == "image":
+            preview_url = f"/api/ai/muse/output?file={quote(f['filename'])}"
+        elif kind in ("audio", "file"):
+            preview_url = f"/api/ai/muse/file?file={quote(f['filename'])}"
+        else:
+            preview_url = f"/api/ai/muse/stream?file={quote(f['filename'])}"
     return {
         "turn_id": turn_id,
         "local_path": f["local_path"],
         "filename": f["filename"],
-        "preview_url": f"/api/ai/muse/stream?file={quote(f['filename'])}",
+        "preview_url": preview_url,
         "sandbox_path": f["sandbox_path"],
         "duration_sec": f.get("duration_sec"),
         "file_size": int(f.get("file_size") or 0),
         "message_id": f.get("message_id") or "",
         "seq": int(f.get("seq") or 0),
         "created_at": store.now_iso(),
+        "media_kind": kind,
+        "mime": str(f.get("mime") or ""),
+        "label": str(f.get("label") or ""),
     }
 
 
 def _place(project: MuseStudioProject, out: TurnOutput, *, set_active: bool = True) -> None:
-    """Đặt một output vào đúng chỗ theo vai trò (clip của Đoạn k / bản gộp)."""
-    fields = out.model_dump(exclude={"role", "assigned_segment_id"})
+    """Đặt một output vào đúng chỗ theo vai trò (chỉ video mới gắn vào Đoạn k / bản gộp)."""
+    if out.media_kind != "video":
+        return
+    fields = out.model_dump(exclude={"role", "assigned_segment_id", "media_kind", "mime", "label"})
     if out.role == "segment":
         seg = _segment(project, out.assigned_segment_id)
         if seg is None:
@@ -438,25 +510,35 @@ def _unplace(project: MuseStudioProject, out_id: str) -> None:
 
 
 def _apply_files(project: MuseStudioProject, turn: StudioTurn, files: list[dict]) -> None:
-    """Đo thời lượng, phân loại rồi gắn các video mới của một lượt vào dự án."""
+    """Đo thời lượng & phân loại video; đồng thời lưu ảnh, âm thanh và tệp tài liệu vào lượt."""
     if not files:
         return
-    for f in files:
-        if f.get("duration_sec") is None:
-            f["duration_sec"] = read_mp4_duration(f["local_path"])
-    target_id = _turn_target(turn)
-    target = _segment(project, target_id)
-    expected = float(target.duration_sec) if target else None
-    has_prev = any(s.versions for s in project.segments if s.id != target_id)
-    roles = classify_muse_outputs(
-        [{"duration_sec": f.get("duration_sec"), "path": f["sandbox_path"], "label": f.get("label")} for f in files],
-        expected_sec=expected, reference_sec=float(project.segment_seconds), has_previous_segments=has_prev,
-    )
-    for f, role in zip(files, roles):
-        out = TurnOutput(id=store.new_id("out"), role=role, assigned_segment_id=target_id if role == "segment" else None,
-                         **_media_fields(f, turn.id))
+    videos = [f for f in files if (f.get("media_kind") or "video") == "video"]
+    assets = [f for f in files if (f.get("media_kind") or "video") != "video"]
+
+    if videos:
+        for f in videos:
+            if f.get("duration_sec") is None:
+                f["duration_sec"] = read_mp4_duration(f["local_path"])
+        target_id = _turn_target(turn)
+        target = _segment(project, target_id)
+        expected = float(target.duration_sec) if target else None
+        has_prev = any(s.versions for s in project.segments if s.id != target_id)
+        roles = classify_muse_outputs(
+            [{"duration_sec": f.get("duration_sec"), "path": f["sandbox_path"], "label": f.get("label")} for f in videos],
+            expected_sec=expected, reference_sec=float(project.segment_seconds), has_previous_segments=has_prev,
+        )
+        for f, role in zip(videos, roles):
+            out = TurnOutput(id=store.new_id("out"), role=role, assigned_segment_id=target_id if role == "segment" else None,
+                             **_media_fields(f, turn.id))
+            turn.outputs.append(out)
+            _place(project, out)
+
+    for f in assets:
+        out = TurnOutput(id=store.new_id("out"), role="asset", assigned_segment_id=None, **_media_fields(f, turn.id))
         turn.outputs.append(out)
-        _place(project, out)
+
+    turn.outputs.sort(key=lambda o: o.seq)
 
 
 def _apply_replies(turn: StudioTurn, items: list[dict]) -> None:
@@ -464,13 +546,66 @@ def _apply_replies(turn: StudioTurn, items: list[dict]) -> None:
     for it in items:
         key = (int(it.get("seq") or 0), it.get("message_id") or "")
         if key not in seen and (it.get("text") or "").strip():
-            turn.replies.append(TurnReply(seq=key[0], message_id=key[1], text=it["text"]))
+            turn.replies.append(TurnReply(seq=key[0], message_id=key[1], text=it["text"], options=list(it.get("options") or [])))
             seen.add(key)
     turn.replies.sort(key=lambda r: r.seq)
 
 
-def adaptive_settle_for(is_first_turn: bool) -> Callable[[Any], float]:
-    """Số giây chat phải im lặng trước khi chốt lượt (Muse có thể tự ráp bản gộp sau clip đoạn)."""
+def _apply_cards(turn: StudioTurn, cards: list[dict]) -> None:
+    if not cards:
+        return
+    by_key: dict[str, TurnCard] = {}
+    for c in turn.cards:
+        by_key[f"id:{c.id}" if c.id else f"seq:{c.seq}:{c.title}"] = c
+    for raw in cards:
+        if not isinstance(raw, dict):
+            continue
+        title = str(raw.get("title") or "").strip()
+        url = raw.get("url")
+        if not title and not url:
+            continue
+        card = TurnCard(
+            id=str(raw.get("id") or ""),
+            kind=str(raw.get("kind") or "card"),
+            title=title or str(url),
+            subtitle=raw.get("subtitle"),
+            url=url,
+            status=raw.get("status"),
+            seq=int(raw.get("seq") or 0),
+            message_id=str(raw.get("message_id") or ""),
+        )
+        by_key[f"id:{card.id}" if card.id else f"seq:{card.seq}:{card.title}"] = card
+    turn.cards = sorted(by_key.values(), key=lambda c: c.seq)
+
+
+def _turn_want_kinds(turn: StudioTurn) -> set[str]:
+    """Xác định loại đầu ra mong đợi: Đoạn/Sửa chờ video; chat tự do nhận diện ảnh/video/audio/file hay chỉ chữ."""
+    if turn.kind != "chat":
+        return {"video"}
+    low = (turn.prompt or "").lower()
+    kinds: set[str] = set()
+    if any(k in low for k in IMAGE_INTENT_KEYWORDS):
+        kinds.add("image")
+    if any(k in low for k in VIDEO_INTENT_KEYWORDS):
+        kinds.add("video")
+    if any(k in low for k in AUDIO_INTENT_KEYWORDS):
+        kinds.add("audio")
+    if any(k in low for k in FILE_INTENT_KEYWORDS):
+        kinds.add("file")
+    if kinds:
+        return kinds
+    if turn.attachments or any(k in low for k in GENERIC_MEDIA_INTENT_KEYWORDS):
+        return {"video", "image", "audio", "file"}
+    return set()
+
+
+def _turn_expects_video(turn: StudioTurn) -> bool:
+    return "video" in _turn_want_kinds(turn)
+
+
+def adaptive_settle_for(is_first_turn: bool, *, prompt: str = "") -> Callable[[Any], float]:
+    """Số giây chat phải im lặng trước khi chốt lượt (chỉ kéo dài 55s khi thực sự có dấu hiệu ráp/gộp video)."""
+    prompt_wants_merge = any(k in (prompt or "").lower() for k in MERGE_KEYWORDS)
 
     def settle(result: Any) -> float:
         videos = [r for r in result.resources if str(r.get("mime") or "").startswith("video/")
@@ -478,7 +613,7 @@ def adaptive_settle_for(is_first_turn: bool) -> Callable[[Any], float]:
         if len(videos) >= 2:
             return SETTLE_AFTER_TWO_VIDEOS
         text = " ".join(result.reply_texts or []).lower()
-        if not is_first_turn or any(k in text for k in MERGE_KEYWORDS):
+        if prompt_wants_merge or any(k in text for k in MERGE_KEYWORDS):
             return SETTLE_LONG
         return SETTLE_FIRST
 
@@ -529,7 +664,7 @@ def new_session_prompt(project: MuseStudioProject, prompt: str) -> str:
 def send_turn(pid: str, req: SendTurnRequest) -> dict[str, Any]:
     project = _get(pid)
     acc = _require_account(project)
-    if any(t.status in ("sending", "waiting") for t in project.turns) and pid not in active_turn_ids():
+    if any(t.status in ("sending", "waiting") for t in project.turns) and not _is_active_project(pid):
         project = store.recover_project(pid, active_turn_ids())
     prompt, seg_id, target_id = _resolve_prompt(project, req)
     b = project.muse_binding
@@ -593,15 +728,20 @@ def _run_turn(pid: str, turn_id: str) -> None:
 
             store.update(pid, mark)
 
+        want_kinds = _turn_want_kinds(turn)
+        expect_video = "video" in want_kinds
         res = _muse().send_session_turn(
             turn.account_id or b.account_id, b.session_id, turn.prompt,
             media_paths=[m.path for m in turn.attachments],
             in_reply_to=turn.in_reply_to_message_id,
             chat_title=title, file_prefix=prefix,
-            adaptive_settle=adaptive_settle_for(is_first),
+            expect_video=expect_video,
+            want_kinds=want_kinds,
+            adaptive_settle=adaptive_settle_for(is_first, prompt=turn.prompt),
             known_sandbox_paths=_known_paths(project),
             on_dispatch=on_dispatch,
             on_progress=lambda m: _set_progress(pid, m),
+            on_replies=lambda items: _set_live_replies(pid, items),
         )
 
         def finish(p: MuseStudioProject) -> None:
@@ -613,17 +753,18 @@ def _run_turn(pid: str, turn_id: str) -> None:
                     p.muse_binding.last_synced_seq = max(p.muse_binding.last_synced_seq, res.last_seq)
             _apply_replies(t, res.reply_items)
             _apply_files(p, t, res.files)
+            _apply_cards(t, getattr(res, "cards", None) or [])
             if not res.sent:
                 t.status, t.error = "error", res.error or "Không gửi được tới Muse."
             elif not res.ok or res.error:
                 t.status, t.error = "interrupted", res.error
             elif res.failed_downloads:
                 t.status = "interrupted"
-                t.error = (f"{len(res.failed_downloads)} video Muse đã tạo nhưng tải về lỗi — bấm “Đọc lại kết quả từ chat” "
+                t.error = (f"{len(res.failed_downloads)} tệp Muse đã tạo nhưng tải về lỗi — bấm “Đọc lại kết quả từ chat” "
                            "để tải tiếp (0 tốn lượt).")
             else:
                 t.status, t.error = "done", None
-                if not res.files and not t.replies:
+                if not res.files and not t.replies and not t.cards:
                     t.error = "Muse chưa trả gì — thử “Đọc lại kết quả từ chat” sau ít phút."
 
         store.update(pid, finish)
@@ -669,7 +810,13 @@ def sync_chat(pid: str, turn_id: Optional[str] = None) -> dict[str, Any]:
         account_id, session_id, label = b.account_id, b.session_id, b.account_label
         pending = [t.baseline_seq for t in sent_turns
                    if t.status in ("interrupted", "waiting") and t.session_id == session_id]
-        after = min(pending) if pending else b.last_synced_seq
+        if pending:
+            after = min(pending)
+        else:
+            # Khi không có lượt dở dang: quét lại từ 3 lượt gần nhất của chat này để hứng thêm ảnh/file/thẻ bị sót
+            # (tệp đã tải nằm trong known_sandbox_paths nên không bị tải trùng).
+            recent = [t.baseline_seq for t in sent_turns if t.session_id == session_id][-3:]
+            after = min(recent) if recent else max(0, b.last_synced_seq - 30)
     if not session_id:
         raise StudioError(400, "Lượt này chưa có Side Chat — chưa gửi tới Muse.")
     _require_account_id(account_id, label)
@@ -716,11 +863,16 @@ def _run_sync(pid: str, after: int, account_id: str, session_id: str, title: str
                 if t.id in by_turn:
                     _apply_files(p, t, by_turn[t.id])
                     touched.add(t.id)
+            for card in (getattr(res, "cards", None) or []):
+                owner = _owner_turn(p.turns, int(card.get("seq") or 0), session_id)
+                if owner:
+                    _apply_cards(owner, [card])
+                    touched.add(owner.id)
             for t in p.turns:
                 if t.session_id != session_id:
                     continue
                 if t.sent and t.status in ("interrupted", "waiting") and t.baseline_seq >= after:
-                    has_any = t.outputs or t.replies
+                    has_any = t.outputs or t.replies or t.cards
                     if has_any and not res.failed_downloads:
                         t.status, t.error = "done", None
                         t.finished_at = t.finished_at or store.now_iso()
@@ -732,7 +884,7 @@ def _run_sync(pid: str, after: int, account_id: str, session_id: str, title: str
                 last = _owner_turn(p.turns, res.last_seq + 1, session_id)
                 if last:
                     last.status = "interrupted"
-                    last.error = f"{len(res.failed_downloads)} video vẫn chưa tải được — thử “Đọc lại” lần nữa."
+                    last.error = f"{len(res.failed_downloads)} tệp vẫn chưa tải được — thử “Đọc lại” lần nữa."
             if p.muse_binding.session_id == session_id:
                 p.muse_binding.last_synced_seq = max(p.muse_binding.last_synced_seq, res.last_seq)
             for x in p.muse_sessions:
@@ -766,12 +918,54 @@ def reassign_output(pid: str, out_id: str, req: OutputPatch) -> dict[str, Any]:
         out = next((o for t in p.turns for o in t.outputs if o.id == out_id), None)
         if out is None:
             raise StudioError(404, "Không tìm thấy video này trong dự án.")
+        if out.media_kind != "video":
+            raise StudioError(400, "Chỉ video mới gắn được vào Đoạn hoặc Bản gộp.")
         if req.role == "segment" and _segment(p, req.segment_id) is None:
             raise StudioError(400, "Chọn đoạn để gắn video.")
         _unplace(p, out_id)
         out.role = req.role
         out.assigned_segment_id = req.segment_id if req.role == "segment" else None
         _place(p, out, set_active=req.set_active)
+
+    return _view(store.update(pid, mutate))
+
+
+def use_output_as_ref(pid: str, out_id: str) -> dict[str, Any]:
+    """Đưa ảnh / video Muse vừa tạo trong chat vào kho ảnh tham chiếu của dự án (dùng cho GPT Planner & lượt sau)."""
+    import shutil
+
+    project = _get(pid)
+    out = next((o for t in project.turns for o in t.outputs if o.id == out_id), None)
+    if out is None:
+        raise StudioError(404, "Không tìm thấy tệp đầu ra này trong dự án.")
+    if out.media_kind not in ("image", "video"):
+        raise StudioError(400, "Chỉ ảnh hoặc video mới thêm làm tệp tham chiếu dự án được.")
+    src = Path(out.local_path or "")
+    if not src.is_file():
+        raise StudioError(404, "File trên máy không còn tồn tại.")
+    size = src.stat().st_size
+    display_name = (out.label.strip() + src.suffix) if out.label.strip() and not out.label.lower().endswith(src.suffix.lower()) else (out.filename or src.name)
+    rid = store.new_id("ref")
+    clean = _SAFE_NAME.sub("_", src.name)[:80] or f"ref{src.suffix}"
+    dest = store.refs_dir() / f"{rid}_{clean}"
+    shutil.copy2(src, dest)
+    ref = ReferenceMedia(
+        id=rid,
+        name=display_name[:120],
+        path=str(dest.resolve()),
+        type=out.media_kind,
+        preview_url=f"/api/muse-studio/refs/{quote(dest.name)}",
+        size=size,
+    )
+
+    def mutate(p: MuseStudioProject) -> None:
+        if any(m.name == ref.name and m.size == ref.size for m in p.reference_media):
+            try:
+                dest.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return
+        p.reference_media.append(ref)
 
     return _view(store.update(pid, mutate))
 
@@ -787,26 +981,32 @@ def set_active_version(pid: str, seg_id: str, version_id: str) -> dict[str, Any]
     return _view(store.update(pid, mutate))
 
 
-# --------------------------------------------------------------------------- ảnh / video tham chiếu
+# --------------------------------------------------------------------------- ảnh / video / âm thanh / tệp đính kèm
 
 
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
+_ALLOWED_DOC_EXTS = (".pdf", ".txt", ".md", ".json", ".csv", ".srt", ".docx", ".xlsx", ".zip")
+_ALLOWED_AUDIO_EXTS = (".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac", ".opus")
 
 
 def save_reference(filename: str, content_type: str, data_stream) -> ReferenceMedia:
     import shutil
 
     ext = Path(filename or "").suffix.lower()
-    is_img = (content_type or "").startswith("image/") or ext in (".jpg", ".jpeg", ".png", ".webp")
-    is_vid = (content_type or "").startswith("video/") or ext in (".mp4", ".webm", ".mov")
-    if not (is_img or is_vid):
-        raise StudioError(400, "Chỉ nhận ảnh (jpg, png, webp) hoặc video (mp4, webm, mov).")
+    ct = (content_type or "").lower()
+    is_img = ct.startswith("image/") or ext in (".jpg", ".jpeg", ".png", ".webp", ".gif")
+    is_vid = ct.startswith("video/") or ext in (".mp4", ".webm", ".mov")
+    is_aud = ct.startswith("audio/") or ext in _ALLOWED_AUDIO_EXTS
+    is_doc = ext in _ALLOWED_DOC_EXTS or ct in ("application/pdf", "text/plain", "text/markdown", "application/json", "text/csv")
+    if not (is_img or is_vid or is_aud or is_doc):
+        raise StudioError(400, "Chỉ nhận ảnh, video, âm thanh (mp3, wav, m4a, ogg) hoặc tài liệu (pdf, txt, md, srt, json, csv, docx, xlsx, zip).")
+    media_type = "video" if is_vid else "image" if is_img else "audio" if is_aud else "file"
     rid = store.new_id("ref")
     clean = _SAFE_NAME.sub("_", Path(filename or f"ref{ext}").name)[:80] or f"ref{ext}"
     dest = store.refs_dir() / f"{rid}_{clean}"
     with open(dest, "wb") as fh:
         shutil.copyfileobj(data_stream, fh)
     return ReferenceMedia(
-        id=rid, name=Path(filename or clean).name, path=str(dest.resolve()), type="video" if is_vid else "image",
+        id=rid, name=Path(filename or clean).name, path=str(dest.resolve()), type=media_type,
         preview_url=f"/api/muse-studio/refs/{quote(dest.name)}", size=dest.stat().st_size,
     )

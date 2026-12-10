@@ -24,8 +24,14 @@ from app.muse_studio.schemas import (
 
 router = APIRouter(prefix="/api/muse-studio", tags=["Muse Studio"])
 
-_MEDIA_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
-                ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime"}
+_MEDIA_TYPES = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif",
+    ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime",
+    ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".m4a": "audio/mp4",
+    ".aac": "audio/aac", ".flac": "audio/flac", ".opus": "audio/opus",
+    ".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown", ".json": "application/json",
+    ".csv": "text/csv", ".srt": "application/x-subrip", ".zip": "application/zip",
+}
 
 
 def _call(fn: Callable[..., Any], *args: Any) -> Any:
@@ -135,6 +141,11 @@ def sync_chat(pid: str, req: SyncRequest | None = None):
 @router.patch("/projects/{pid}/outputs/{out_id}")
 def reassign_output(pid: str, out_id: str, req: OutputPatch):
     return _call(service.reassign_output, pid, out_id, req)
+
+
+@router.post("/projects/{pid}/outputs/{out_id}/use-as-ref")
+def use_output_as_ref(pid: str, out_id: str):
+    return _call(service.use_output_as_ref, pid, out_id)
 
 
 @router.post("/projects/{pid}/reset-session")

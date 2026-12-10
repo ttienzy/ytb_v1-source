@@ -203,16 +203,46 @@ async def upload_muse_media(file: UploadFile = File(...)):
 
 
 @router.get("/api/ai/muse/output")
-def muse_output_file(file: str = Query(...)):
-    """Ảnh Muse đã tạo (Data/media/muse_outputs), vd. kết quả node Tách áo quần."""
+def muse_output_file(file: str = Query(...), download: bool = Query(default=False)):
+    """Ảnh Muse đã tạo (Data/media/muse_outputs), vd. Muse Canvas & chat Muse Studio."""
     from app.ai.muse.service import MUSE_OUTPUT_DIR
 
-    target = MUSE_OUTPUT_DIR / Path(file).name
-    if not target.exists() or not target.is_file():
+    base = MUSE_OUTPUT_DIR.resolve()
+    target = (base / Path(file).name).resolve()
+    if target.parent != base or not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="File không tồn tại.")
     ext = target.suffix.lower()
-    media_type = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif"}.get(ext, "image/webp")
-    return FileResponse(path=str(target), media_type=media_type)
+    media_type = {
+        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+        ".gif": "image/gif", ".bmp": "image/bmp", ".avif": "image/avif",
+    }.get(ext, "image/webp")
+    return FileResponse(
+        path=str(target),
+        media_type=media_type,
+        filename=target.name if download else None,
+        content_disposition_type="attachment" if download else "inline",
+    )
+
+
+@router.get("/api/ai/muse/file")
+def muse_downloaded_file(file: str = Query(...), download: bool = Query(default=False)):
+    """Âm thanh & tệp tài liệu Muse đã tạo trong chat (Data/media/muse_files)."""
+    from app.ai.muse.gateway import guess_mime
+    from app.ai.muse.service import MUSE_FILES_DIR
+
+    base = MUSE_FILES_DIR.resolve()
+    target = (base / Path(file).name).resolve()
+    if target.parent != base or not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="File không tồn tại.")
+    ext = target.suffix.lower()
+    # Không cho trình duyệt chạy trực tiếp HTML/SVG/JS từ sandbox -> luôn tải về dạng attachment
+    force_attach = download or ext in (".html", ".htm", ".svg", ".js", ".xml")
+    return FileResponse(
+        path=str(target),
+        media_type=guess_mime(target.name),
+        filename=target.name if force_attach else None,
+        content_disposition_type="attachment" if force_attach else "inline",
+    )
 
 
 @router.get("/api/ai/muse/preview")

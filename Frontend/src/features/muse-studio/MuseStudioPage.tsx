@@ -37,7 +37,7 @@ interface Props {
   setActivePage: (page: string) => void
 }
 
-const POLL_MS = 2000
+const POLL_MS = 1000
 const LIST_POLL_MS = 4000
 
 function previewExists(p: MuseStudioProject, c: PreviewChoice | null): boolean {
@@ -341,6 +341,12 @@ export function MuseStudioPage({ setActivePage }: Props) {
     if (p) setProject(p)
   }
 
+  async function useAsRef(out: TurnOutput) {
+    if (!project) return
+    const p = await run(() => api.useOutputAsRef(project.id, out.id))
+    if (p) setProject(p)
+  }
+
   async function activeVersion(segmentId: string, versionId: string) {
     if (!project) return
     const p = await run(() => api.setActiveVersion(project.id, segmentId, versionId))
@@ -428,6 +434,7 @@ export function MuseStudioPage({ setActivePage }: Props) {
             onUploadAttachment={uploadAttachment}
             onSync={(turnId) => void sync(turnId)}
             onReassign={(out, role, seg) => void reassign(out, role, seg)}
+            onUseAsRef={(out) => void useAsRef(out)}
             onActiveVersion={(seg, v) => void activeVersion(seg, v)}
           />
         </div>

@@ -134,3 +134,23 @@
 .ms-composer .ms-textarea.auto { max-height: 160px; overflow-y: auto; }
 .ms-quote { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-left: 3px solid #6366f1; background: #eef2ff; border-radius: 6px; font-size: 12px; color: #3730a3; }
 .ms-quote span { flex: 1; min-width: 0; }
+
+/* ── Đa đầu ra trong hội thoại: ảnh, âm thanh, tệp, thẻ liên kết, nút chọn nhanh, lightbox ── */
+.ms-bubble-wrap { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; max-width: 92%; }
+.ms-bubble-wrap .ms-bubble.muse { max-width: 100%; display: flex; align-items: flex-start; gap: 8px; }
+.ms-bubble-wrap .ms-bubble.muse > span { flex: 1; min-width: 0; }
+.ms-bubble-copy { flex-shrink: 0; border: 0; background: transparent; color: #94a3b8; cursor: pointer; padding: 2px; border-radius: 4px; opacity: 0.45; }
+.ms-bubble.muse:hover .ms-bubble-copy, .ms-bubble-copy:focus-visible { opacity: 1; color: #334155; background: #e2e8f0; }
+.ms-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.ms-out-asset { width: min(400px, 94%); }
+.ms-out-img { width: 100%; max-height: 320px; object-fit: contain; display: block; background: #f8fafc; cursor: zoom-in; }
+.ms-out-audio { width: calc(100% - 18px); margin: 0 9px 4px; height: 34px; display: block; }
+.ms-out-file { display: flex; align-items: center; gap: 8px; padding: 9px 10px 4px; color: #1e293b; font-size: 12.5px; font-weight: 600; }
+.ms-out-file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ms-card-out { align-self: flex-start; width: min(400px, 94%); padding: 9px 11px; border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc; display: flex; flex-direction: column; gap: 4px; }
+.ms-card-out-head { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: #0f172a; }
+.ms-card-out-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ms-lightbox { position: fixed; inset: 0; z-index: 9999; background: rgba(15, 23, 42, .78); display: grid; place-items: center; padding: 24px; }
+.ms-lightbox-box { max-width: 92vw; max-height: 92vh; background: #fff; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; box-shadow: 0 24px 60px rgba(0, 0, 0, .35); }
+.ms-lightbox-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-bottom: 1px solid #e2e8f0; font-size: 12.5px; font-weight: 600; }
+.ms-lightbox-box img { max-width: 90vw; max-height: calc(92vh - 48px); object-fit: contain; display: block; background: #0f172a; }

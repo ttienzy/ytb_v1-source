@@ -59,6 +59,7 @@ class CipherState:
 
     def __init__(self, key: Optional[bytes] = None):
         self.k = key
+        self._aead = AESGCM(key) if key is not None else None
         self.n = 0
 
     def has_key(self) -> bool:
@@ -70,17 +71,17 @@ class CipherState:
         return b"\x00\x00\x00\x00" + self.n.to_bytes(8, "big")
 
     def encrypt(self, ad: bytes, plaintext: bytes) -> bytes:
-        if self.k is None:
+        if self._aead is None:
             return plaintext
-        out = AESGCM(self.k).encrypt(self._nonce(), plaintext, ad)
+        out = self._aead.encrypt(self._nonce(), plaintext, ad)
         self.n += 1
         return out
 
     def decrypt(self, ad: bytes, ciphertext: bytes) -> bytes:
-        if self.k is None:
+        if self._aead is None:
             return ciphertext
         try:
-            out = AESGCM(self.k).decrypt(self._nonce(), ciphertext, ad)
+            out = self._aead.decrypt(self._nonce(), ciphertext, ad)
         except Exception as e:  # InvalidTag
             raise NoiseError("giải mã Noise thất bại (sai khóa hoặc lệch nonce)") from e
         self.n += 1
