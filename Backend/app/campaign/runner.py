@@ -172,8 +172,37 @@ class Runner:
                 "started_at": ex.started_at.isoformat(), "finished_at": ex.finished_at.isoformat() if ex.finished_at else None}
 
     def progress_for(self, campaign_id: str) -> dict[tuple[str, str], dict[str, Any]]:
-        """{(step, element): {message, started_at}} của các việc đang chạy."""
+        """{(step, element): {message, started_at, queued, lane}} của các việc đang chạy/chờ lượt."""
         return {(k[1], k[2]): dict(v) for k, v in list(self._progress.items()) if k[0] == campaign_id}
+
+    def all_progress(self) -> dict[str, list[dict[str, Any]]]:
+        """Tiến độ live gom theo campaign_id cho bảng Factory Board."""
+        out: dict[str, list[dict[str, Any]]] = {}
+        for (cid, step_key, el_key), val in list(self._progress.items()):
+            out.setdefault(cid, []).append({"step_key": step_key, "element_key": el_key, **val})
+        return out
+
+    def queue_summary(self) -> dict[str, int]:
+        """Tổng quan hàng đợi đa sản phẩm theo từng làn."""
+        flow_running = flow_queued = llm_running = local_running = 0
+        for (_cid, _sk, _ek), val in list(self._progress.items()):
+            lane = str(val.get("lane") or "")
+            queued = bool(val.get("queued"))
+            if lane == "flow":
+                if queued:
+                    flow_queued += 1
+                else:
+                    flow_running += 1
+            elif lane == "llm":
+                llm_running += 1
+            elif lane == "local":
+                local_running += 1
+        return {
+            "flow_running": flow_running,
+            "flow_queued": flow_queued,
+            "llm_running": llm_running,
+            "local_running": local_running,
+        }
 
     def active_exec(self, campaign_id: str) -> str | None:
         return next((e.id for e in self._execs.values() if e.campaign_id == campaign_id and e.state == "running"), None)
@@ -227,6 +256,13 @@ class Runner:
                             todo_one = self._collect(s, ex.campaign_id, sd, tier, only_approved, {e})
                         if not todo_one:
                             continue
+                        pkey = (ex.campaign_id, sd.key, e)
+                        self._progress[pkey] = {
+                            "message": "Đang chờ lượt trong hàng đợi Flow…" if sd.lane == "flow" else "Đang chờ xử lý…",
+                            "started_at": time.time(),
+                            "queued": True,
+                            "lane": sd.lane,
+                        }
                         fut = pool.submit(self._run_one, ex, ex.campaign_id, sd.key, e, tier)
                         wait([fut])
                         exc = fut.exception()
@@ -245,7 +281,16 @@ class Runner:
                     todo = self._collect(s, ex.campaign_id, sd, tier, only_approved, only)
                 if not todo:
                     continue
-                futures: list[Future] = [pool.submit(self._run_one, ex, ex.campaign_id, sd.key, e, tier) for e in todo]
+                futures: list[Future] = []
+                for e in todo:
+                    pkey = (ex.campaign_id, sd.key, e)
+                    self._progress[pkey] = {
+                        "message": "Đang chờ xử lý…",
+                        "started_at": time.time(),
+                        "queued": True,
+                        "lane": sd.lane,
+                    }
+                    futures.append(pool.submit(self._run_one, ex, ex.campaign_id, sd.key, e, tier))
                 wait(futures)
                 for f in futures:
                     exc = f.exception()
@@ -323,7 +368,7 @@ class Runner:
             s.commit()
             run_id = run.id
             pkey = (cid, step_key, element_key)
-            self._progress[pkey] = {"message": "Đang bắt đầu…", "started_at": time.time()}
+            self._progress[pkey] = {"message": "Đang bắt đầu…", "started_at": time.time(), "queued": False, "lane": sd.lane}
 
             gate = self.engine._gate_row(s, cid, step_key, element_key)
             note = gate.note if gate is not None and gate.state == "rejected" else ""
@@ -338,8 +383,8 @@ class Runner:
                 fingerprint=fp, note=note, store=self.engine.store,
                 set_external_ref=lambda ref, _rid=run_id: self._set_ref(_rid, ref), cancelled=ex.cancel.is_set,
                 prompts=self.engine.prompts, attempt=attempt,
-                report=lambda message, _k=pkey: self._progress.__setitem__(
-                    _k, {**self._progress.get(_k, {"started_at": time.time()}), "message": message}),
+                report=lambda message, _k=pkey, _lane=sd.lane: self._progress.__setitem__(
+                    _k, {**self._progress.get(_k, {"started_at": time.time()}), "message": message, "queued": False, "lane": _lane}),
             )
             try:
                 result = fn(ctx)

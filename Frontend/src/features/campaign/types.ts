@@ -29,7 +29,102 @@ export interface LastRun {
   external_ref: string
 }
 
-export interface ElementProgress { message: string; started_at: number }
+export interface ElementProgress { message: string; started_at: number; queued?: boolean; lane?: string }
+
+export interface IntakeStatus {
+  state: 'analyzing' | 'error' | 'done'
+  message: string
+  started_at: number
+  error?: string
+  auto_script?: boolean
+}
+
+export type BoardStage =
+  | 'draft'
+  | 'analyzing'
+  | 'scripting'
+  | 'scripted'
+  | 'queued_flow'
+  | 'rendering'
+  | 'partial_clips'
+  | 'review_clips'
+  | 'assembling'
+  | 'ready'
+
+export interface FactoryBoardItem extends CampaignSummary {
+  thumb_artifact_id: string | null
+  product_count: number
+  subject_mode: SubjectMode
+  duration_preset: string
+  angle_id: string
+  total_seconds: number
+  has_script: boolean
+  clips_done: number
+  clips_total: number
+  has_final: boolean
+  final_artifact_id: string | null
+  final_seconds: number | null
+  stage: BoardStage
+  active_exec: string | null
+  live_message: string
+  live_started_at: number | null
+  has_error: boolean
+  has_unknown_run: boolean
+  last_error: string
+  spent_credit: number
+  est_credit_draft: number
+  est_credit_final: number
+}
+
+export interface FactoryQueueSummary {
+  flow_running: number
+  flow_queued: number
+  llm_running: number
+  local_running: number
+}
+
+export interface FactoryBoardCounts {
+  all: number
+  draft: number
+  scripted: number
+  active: number
+  review_clips: number
+  ready: number
+  error: number
+}
+
+export interface FactoryBoard {
+  items: FactoryBoardItem[]
+  queue: FactoryQueueSummary
+  counts: FactoryBoardCounts
+}
+
+export interface BatchRunPlanItem {
+  id: string
+  name: string
+  credit: number
+  runnable: number
+}
+
+export interface BatchRunResponse {
+  confirm_required?: boolean
+  target?: string
+  tier?: Tier
+  total_credit: number
+  known_credit?: number
+  unknown_cost_items?: number
+  campaigns?: BatchRunPlanItem[]
+  started?: { id: string; name: string; exec_id: string | null; credit: number }[]
+  skipped: { id: string; name?: string; reason: string }[]
+}
+
+export class BatchNeedsConfirmation extends Error {
+  payload: BatchRunResponse
+  constructor(payload: BatchRunResponse) {
+    super(`Cần xác nhận khoảng ${payload.total_credit} credit Flow cho ${payload.campaigns?.length ?? 0} sản phẩm.`)
+    this.payload = payload
+  }
+}
 
 export interface ElementState {
   step_key: string
@@ -75,6 +170,7 @@ export interface CampaignState {
   spent_credit: number
   blocks: BlockView[]
   active_exec: string | null
+  intake?: IntakeStatus | null
 }
 
 export interface PlanItem {

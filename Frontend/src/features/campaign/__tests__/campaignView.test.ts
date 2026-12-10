@@ -10,9 +10,11 @@ import {
   errorMessage,
   estimateChainCredits,
   estimateSegmentCredits,
+  factoryStageMeta,
   formatTime,
   httpErrorMessage,
   initialWizardStep,
+  isBoardItemActive,
   isRunning,
   maxSyllables,
   nothingToRunMessage,
@@ -167,4 +169,22 @@ test('initialWizardStep picks right starting step', () => {
   assert.equal(initialWizardStep(mkState(false, false)), 1)
   assert.equal(initialWizardStep(mkState(true, false)), 2)
   assert.equal(initialWizardStep(mkState(true, true)), 3)
+})
+
+test('factoryStageMeta maps conveyor stations and review_clips gate accurately', () => {
+  const review = factoryStageMeta({ stage: 'review_clips', product_count: 2, has_script: true, clips_done: 1, clips_total: 1, has_final: false })
+  assert.equal(review.label, 'Chờ duyệt clip')
+  assert.equal(review.tone, 'warn')
+  assert.equal(review.stations.assets, 'done')
+  assert.equal(review.stations.script, 'done')
+  assert.equal(review.stations.flow, 'warn')
+  assert.equal(review.stations.assemble, 'idle')
+
+  const queued = factoryStageMeta({ stage: 'queued_flow', product_count: 1, has_script: true, clips_done: 0, clips_total: 2, has_final: false })
+  assert.equal(queued.busy, true)
+  assert.equal(queued.stations.flow, 'active')
+  assert.equal(isBoardItemActive('queued_flow'), true)
+  assert.equal(isBoardItemActive('analyzing'), true)
+  assert.equal(isBoardItemActive('review_clips'), false)
+  assert.equal(isBoardItemActive('ready'), false)
 })

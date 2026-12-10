@@ -3,9 +3,11 @@ import type {
   ArtifactView,
   AudioMode,
   BlockView,
+  BoardStage,
   BundleMember,
   CampaignState,
   ElementState,
+  FactoryBoardItem,
   Plan,
   PlanItem,
   ScriptDoc,
@@ -45,9 +47,54 @@ export const DURATION_PRESET_MAP: Record<string, number[]> = {
   '45s': [15, 15, 15],
 }
 
-export function isRunning(state: { active_exec: string | null; blocks: BlockView[] } | null | undefined): boolean {
+export function isRunning(state: { active_exec: string | null; blocks: BlockView[]; intake?: { state?: string } | null } | null | undefined): boolean {
   if (!state) return false
+  if (state.intake?.state === 'analyzing') return true
   return !!state.active_exec || state.blocks.some(b => b.steps.some(s => s.elements.some(e => !!e.active_run)))
+}
+
+export type StationState = 'done' | 'active' | 'warn' | 'idle'
+
+export interface StageMeta {
+  label: string
+  tone: Tone
+  busy: boolean
+  stations: { assets: StationState; script: StationState; flow: StationState; assemble: StationState }
+}
+
+/** Chuyển stage của 1 sản phẩm trên Factory Board thành nhãn doanh nghiệp + 4 trạm dây chuyền. */
+export function factoryStageMeta(item: Pick<FactoryBoardItem, 'stage' | 'product_count' | 'has_script' | 'clips_done' | 'clips_total' | 'has_final'>): StageMeta {
+  const { stage, product_count, has_script, clips_done, clips_total, has_final } = item
+  const assets: StationState = stage === 'analyzing' ? 'active' : product_count > 0 ? 'done' : 'idle'
+  const script: StationState = stage === 'scripting' ? 'active' : has_script ? 'done' : 'idle'
+  const flow: StationState =
+    stage === 'rendering' || stage === 'queued_flow'
+      ? 'active'
+      : clips_total > 0 && clips_done >= clips_total
+        ? (has_final ? 'done' : 'warn')
+        : clips_done > 0
+          ? 'warn'
+          : 'idle'
+  const assemble: StationState = stage === 'assembling' ? 'active' : has_final ? 'done' : 'idle'
+
+  const MAP: Record<BoardStage, { label: string; tone: Tone; busy: boolean }> = {
+    draft: { label: product_count > 0 ? 'Chờ viết kịch bản' : 'Chưa có ảnh SP', tone: 'muted', busy: false },
+    analyzing: { label: 'AI phân tích ảnh…', tone: 'info', busy: true },
+    scripting: { label: 'AI viết kịch bản…', tone: 'info', busy: true },
+    scripted: { label: 'Sẵn sàng đẩy Flow', tone: 'info', busy: false },
+    queued_flow: { label: 'Chờ lượt Flow', tone: 'info', busy: true },
+    rendering: { label: 'Đang render Flow…', tone: 'info', busy: true },
+    partial_clips: { label: `Đang nối (${clips_done}/${clips_total})`, tone: 'warn', busy: false },
+    review_clips: { label: 'Chờ duyệt clip', tone: 'warn', busy: false },
+    assembling: { label: 'Đang ghép FFmpeg…', tone: 'info', busy: true },
+    ready: { label: 'Thành phẩm', tone: 'ok', busy: false },
+  }
+  const info = MAP[stage] ?? { label: stage, tone: 'muted' as Tone, busy: false }
+  return { ...info, stations: { assets, script, flow, assemble } }
+}
+
+export function isBoardItemActive(stage: BoardStage): boolean {
+  return stage === 'analyzing' || stage === 'scripting' || stage === 'queued_flow' || stage === 'rendering' || stage === 'assembling'
 }
 
 export const STEP_NAME: Record<string, string> = {

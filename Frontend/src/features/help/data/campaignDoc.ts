@@ -2,9 +2,9 @@ import type { HelpDoc } from '../model.ts'
 
 export const campaignDoc: HelpDoc = {
   pageId: 'Chiến dịch AI',
-  title: 'Chiến dịch AI v4 (Video quảng cáo đa ngành · Google Flow Omni 1.2)',
+  title: 'Chiến dịch AI · Ads Factory (Dây chuyền đa sản phẩm · Flow Omni 1.2)',
   summary:
-    'Biến 1–5 ảnh sản phẩm thật (mọi ngành hàng: mỹ phẩm, thời trang, gia dụng, công nghệ, F&B…) thành video quảng cáo hoàn chỉnh qua đúng 3 bước gọn nhẹ. Mặc định không cần mặt nhân vật (né lỗi người nổi tiếng Flow) và tạo thẳng 15 giây liền mạch; thời lượng dài hơn (20s/30s/45s) tự động nối khung tuần tự từ frame cuối của đoạn trước.',
+    'Vận hành sản xuất video quảng cáo theo mô hình Factory (dây chuyền đa sản phẩm): cột trái là Băng chuyền theo dõi toàn bộ SP 1, SP 2, SP 3… realtime; cột phải là Bàn thao tác 1 trang cuộn liền mạch (không chia tab 1/2/3). Trong lúc SP 1 render Google Flow, bạn nạp ảnh, chỉnh USP và viết kịch bản cho SP 2, SP 3 song song. Sau khi Flow xong, video chờ bạn đánh giá trước khi tự bấm ghép FFmpeg.',
   verifiedAt: '2026-12-10',
   requires: [
     {
@@ -94,6 +94,9 @@ export const campaignDoc: HelpDoc = {
   ],
   related: ['Veo Studio', 'Lên lịch Pippit', 'Voices', 'Thư viện nhạc', 'Cài đặt'],
   changes: [
-    { date: '2026-12-10', text: 'Chiến dịch AI v4: Tái thiết kế gọn còn 3 bước đa ngành hàng, bỏ cứng thời trang và bỏ các bước trung gian cast_sheet/scene_anchor; mặc định Không mặt nhân vật + 15s thẳng trên Flow Omni 1.2; hỗ trợ nối frame cuối tuần tự 20–45s và tải clip thật kết hợp AI.' },
+    {
+      date: '2026-12-10',
+      text: 'Chế độ Ads Factory: Bỏ chia tab 1/2/3, chuyển sang Băng chuyền đa sản phẩm (trái) + Bàn thao tác liền mạch (phải), nạp nhanh SP (mặc định tự phân tích USP để chỉnh tay + tùy chọn tự viết kịch bản), đẩy hàng loạt vào hàng đợi Flow và giữ bước kiểm duyệt clip trước khi ghép FFmpeg.',
+    },
   ],
 }

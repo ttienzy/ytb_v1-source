@@ -3,8 +3,10 @@ import { API_URL } from '../../../shared/constants.ts'
 import { toApiError } from '../../../shared/apiError.ts'
 import { httpErrorMessage, type BackendMeta } from './campaignView.ts'
 import {
+  BatchNeedsConfirmation,
   RunNeedsConfirmation,
   type ArtifactView,
+  type BatchRunResponse,
   type CampaignPresets,
   type CampaignState,
   type CampaignSummary,
@@ -12,12 +14,14 @@ import {
   type ClipPreview,
   type ExportStatus,
   type ExportVariant,
+  type FactoryBoard,
   type HookVariantItem,
   type HookVariantsStatus,
   type Plan,
   type ProductAnalyzeResult,
   type RunResponse,
   type RunView,
+  type SubjectMode,
   type Tier,
 } from '../types.ts'
 
@@ -34,6 +38,9 @@ async function request<T>(path: string, init: RequestInit | undefined, action: s
     const body = await res.json().catch(() => ({}))
     if (res.status === 409 && (body?.error === 'confirm_required' || body?.error === 'over_budget')) {
       throw new RunNeedsConfirmation(body.error, body.plan as Plan, body.detail || 'Cần xác nhận')
+    }
+    if (res.status === 409 && body?.error === 'batch_confirm_required') {
+      throw new BatchNeedsConfirmation(body as BatchRunResponse)
     }
     const detail = typeof body?.detail === 'string' ? body.detail : ''
     throw new Error(httpErrorMessage(res.status, detail, action))
@@ -66,6 +73,41 @@ export const getState = (id: string, tier: Tier = 'draft') =>
 
 export const listPresets = () =>
   request<CampaignPresets>('/presets', undefined, 'tải bộ preset quảng cáo')
+
+// ── Factory Mode: Bảng dây chuyền, Nạp nhanh SP, Chạy hàng loạt ──────────────
+export const getBoard = (tier: Tier = 'final') =>
+  request<FactoryBoard>(`/board?tier=${tier}`, undefined, 'tải bảng dây chuyền sản xuất')
+
+export interface QuickIntakePayload {
+  files: File[]
+  name?: string
+  duration_preset?: string
+  subject_mode?: SubjectMode
+  angle_id?: string
+  aspect?: '9:16' | '16:9'
+  audio_mode?: string
+  auto_analyze?: boolean
+  auto_script?: boolean
+  tier?: Tier
+}
+
+export async function quickIntake(payload: QuickIntakePayload): Promise<CampaignSummary & { intake_started: boolean; auto_script: boolean }> {
+  const form = new FormData()
+  for (const file of payload.files.slice(0, 5)) form.append('files', file)
+  form.append('name', payload.name ?? '')
+  form.append('duration_preset', payload.duration_preset ?? '15s')
+  form.append('subject_mode', payload.subject_mode ?? 'product_only')
+  form.append('angle_id', payload.angle_id ?? 'product_showcase')
+  form.append('aspect', payload.aspect ?? '9:16')
+  form.append('audio_mode', payload.audio_mode ?? 'flow_native')
+  form.append('auto_analyze', String(payload.auto_analyze ?? true))
+  form.append('auto_script', String(payload.auto_script ?? false))
+  form.append('tier', payload.tier ?? 'final')
+  return request<CampaignSummary & { intake_started: boolean; auto_script: boolean }>('/quick-intake', { method: 'POST', body: form }, 'nạp sản phẩm vào dây chuyền')
+}
+
+export const batchRun = (campaignIds: string[], target: 'script' | 'clip', tier: Tier = 'final', confirmCredit = false) =>
+  request<BatchRunResponse>('/batch-run', json('POST', { campaign_ids: campaignIds, target, tier, confirm_credit: confirmCredit }), 'chạy hàng loạt')
 
 // ── đầu vào / artifact ───────────────────────────────────────────────────────
 export async function uploadImage(id: string, file: File): Promise<ArtifactView> {

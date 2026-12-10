@@ -12,8 +12,8 @@ from typing import Callable
 
 TIERS = ("draft", "final")
 
-# Flow chạy tuần tự trên 1 làn cho chuỗi nối khung; các bước khác song song nhẹ.
-LANE_LIMITS = {"llm": 2, "flow": 2, "local": 2}
+# Flow chạy tuần tự 1 luồng để hàng đợi đa sản phẩm (Factory) không tranh tab/reCAPTCHA; LLM & FFmpeg chạy song song.
+LANE_LIMITS = {"llm": 3, "flow": 1, "local": 2}
 
 BLOCKS = {
     1: "Sản phẩm & Chiến lược",

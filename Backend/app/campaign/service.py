@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import mimetypes
 import re
+import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -38,6 +40,8 @@ class CampaignService:
         self.engine = Engine(self.store, self.prompts)
         self.runner = Runner(self.engine, session_factory, executors)
         self._bind = engine_bind
+        self._intake_lock = threading.Lock()
+        self._intake: dict[str, dict[str, Any]] = {}
 
     # ── hạ tầng ──────────────────────────────────────────────────────────────
     def ensure_tables(self) -> None:
@@ -102,6 +106,328 @@ class CampaignService:
             rows = s.scalars(select(Campaign).order_by(Campaign.updated_at.desc())).all()
             return [self._campaign_dict(c) for c in rows]
 
+    # ── Factory Mode: Bảng dây chuyền + Nạp nhanh + Chạy hàng loạt ────────────
+    def _set_intake(self, cid: str, payload: dict[str, Any] | None) -> None:
+        with self._intake_lock:
+            if payload is None:
+                self._intake.pop(cid, None)
+            else:
+                self._intake[cid] = payload
+
+    def _get_intake(self, cid: str) -> dict[str, Any] | None:
+        with self._intake_lock:
+            v = self._intake.get(cid)
+            return dict(v) if v else None
+
+    def quick_intake(
+        self,
+        *,
+        name: str = "",
+        files: list[tuple[str, bytes]],
+        duration_preset: str = "15s",
+        subject_mode: str = "product_only",
+        angle_id: str = "product_showcase",
+        aspect: str = "9:16",
+        audio_mode: str = "flow_native",
+        auto_analyze: bool = True,
+        auto_script: bool = False,
+        tier: str = "final",
+    ) -> dict[str, Any]:
+        """Nạp nhanh 1 sản phẩm vào dây chuyền Factory (tải 1-5 ảnh + lưu thiết lập + chạy AI phân tích ngầm).
+
+        - Mặc định (Hướng B): `auto_analyze=True, auto_script=False` -> tự đọc ảnh & điền sẵn tên/ngành/USP để user chỉnh trước khi viết kịch bản.
+        - Tùy chọn (Hướng A): `auto_script=True` -> tự phân tích xong tự chạy luôn bước viết kịch bản (0 credit Flow).
+        """
+        if not files:
+            raise CampaignError("Cần ít nhất 1 ảnh sản phẩm để nạp vào dây chuyền.")
+        if len(files) > 5:
+            files = files[:5]
+
+        auto_named = not name.strip()
+        base_name = name.strip() or Path(files[0][0] or "San_pham").stem.replace("_", " ").replace("-", " ").strip()[:80] or "Sản phẩm mới"
+        camp = self.create_campaign(base_name, niche="general")
+        cid = camp["id"]
+
+        role_cycle = ("main", "angle", "detail", "context", "angle")
+        items: list[dict[str, Any]] = []
+        for idx, (fname, data) in enumerate(files):
+            art = self.upload_image(cid, fname, data)
+            items.append({"artifact_id": art["id"], "role": role_cycle[idx]})
+        self.set_input_files(cid, "product_assets", items)
+
+        strategy = {
+            "product_name": "" if auto_named else base_name,
+            "category": "general",
+            "usp": "",
+            "pain_points": "",
+            "audience": "",
+            "price": "",
+            "promo": "",
+            "visual_summary": "",
+            "subject_mode": subject_mode if subject_mode in ("product_only", "with_cast") else "product_only",
+            "angle_id": angle_id or "product_showcase",
+            "duration_preset": duration_preset or "15s",
+            "aspect": "16:9" if aspect == "16:9" else "9:16",
+            "audio_mode": audio_mode or "flow_native",
+            "language": "vi",
+            "platform": "tiktok",
+        }
+        self.set_params(cid, "strategy", strategy)
+
+        if auto_analyze or auto_script:
+            self._set_intake(cid, {
+                "state": "analyzing",
+                "message": "AI đang đọc ảnh & điền sẵn USP…",
+                "started_at": time.time(),
+                "error": "",
+                "auto_script": bool(auto_script),
+            })
+            t = threading.Thread(
+                target=self._run_quick_intake_bg,
+                args=(cid, auto_named, bool(auto_script), tier),
+                daemon=True,
+                name=f"intake-{cid}",
+            )
+            t.start()
+        return {**camp, "intake_started": bool(auto_analyze or auto_script), "auto_script": bool(auto_script)}
+
+    def _run_quick_intake_bg(self, cid: str, auto_named: bool, auto_script: bool, tier: str) -> None:
+        try:
+            res = self.analyze_product(cid)
+            sug = res.get("suggestion") or {}
+            patch: dict[str, Any] = {}
+            for k in ("product_name", "category", "usp", "pain_points", "audience", "price", "promo", "visual_summary"):
+                val = sug.get(k)
+                if val:
+                    patch[k] = val
+            if not auto_named:
+                patch.pop("product_name", None)
+            if patch:
+                self.set_params(cid, "strategy", patch)
+            if auto_named and sug.get("product_name"):
+                try:
+                    self.update_campaign(cid, name=str(sug["product_name"])[:100], niche=str(sug.get("category") or "general"))
+                except Exception:  # noqa: BLE001
+                    pass
+            elif sug.get("category"):
+                try:
+                    self.update_campaign(cid, niche=str(sug["category"]))
+                except Exception:  # noqa: BLE001
+                    pass
+            self._set_intake(cid, None)
+            if auto_script:
+                try:
+                    self.run(cid, target="script", tier=tier)
+                except Exception as exc:  # noqa: BLE001
+                    self._set_intake(cid, {"state": "error", "message": "", "started_at": time.time(), "error": f"Tự viết kịch bản lỗi: {exc}"})
+        except Exception as exc:  # noqa: BLE001
+            self._set_intake(cid, {"state": "error", "message": "", "started_at": time.time(), "error": f"Phân tích ảnh lỗi: {exc}"})
+
+    def board(self, tier: str = "final") -> dict[str, Any]:
+        """Ảnh chụp toàn bộ dây chuyền Factory (tất cả sản phẩm + trạng thái live từng khâu + hàng đợi Flow)."""
+        from . import formats
+
+        all_prog = self.runner.all_progress()
+        items: list[dict[str, Any]] = []
+        counts: dict[str, int] = {
+            "all": 0, "draft": 0, "scripted": 0, "active": 0, "review_clips": 0, "ready": 0, "error": 0,
+        }
+        with self.session() as s:
+            campaigns = s.scalars(select(Campaign).order_by(Campaign.updated_at.desc())).all()
+            for c in campaigns:
+                cid = c.id
+                strat = self.engine.get_params(s, cid, "strategy")
+                durations = formats.resolve_segment_durations(strat)
+                total_sec = sum(durations)
+                est_draft = sum(int(graph.clip_cost_estimate({"duration": d}, "draft") or 0) for d in durations)
+                est_final = sum(int(graph.clip_cost_estimate({"duration": d}, "final") or 0) for d in durations)
+
+                # Ảnh thu nhỏ sản phẩm đầu tiên
+                prod_bundle = self.store.selected(s, cid, "product_assets")
+                members = ArtifactStore.meta(prod_bundle).get("members", []) if prod_bundle else []
+                thumb_id = str(members[0].get("artifact_id") or "") if members else ""
+                product_count = len(members)
+
+                # Kịch bản & số đoạn
+                script_art = self.store.selected(s, cid, "script")
+                has_script = script_art is not None
+                seg_keys: list[str] = []
+                if script_art is not None:
+                    sc_doc = self.store.load_json(script_art)
+                    if isinstance(sc_doc, dict) and isinstance(sc_doc.get("items"), list):
+                        seg_keys = [str(it.get("key") or f"seg:{i + 1}") for i, it in enumerate(sc_doc["items"]) if isinstance(it, dict)]
+                        durs_from_sc = [int(it.get("duration") or 15) for it in sc_doc["items"] if isinstance(it, dict)]
+                        if durs_from_sc:
+                            total_sec = sum(durs_from_sc)
+                            est_draft = sum(int(graph.clip_cost_estimate({"duration": d}, "draft") or 0) for d in durs_from_sc)
+                            est_final = sum(int(graph.clip_cost_estimate({"duration": d}, "final") or 0) for d in durs_from_sc)
+
+                clips_total = len(seg_keys) if has_script else len(durations)
+                clips_done = 0
+                if has_script:
+                    for k in seg_keys:
+                        if self.store.selected(s, cid, "clip", k) is not None:
+                            clips_done += 1
+
+                final_art = self.store.selected(s, cid, "assemble")
+                has_final = final_art is not None and final_art.kind == "video"
+                final_meta = ArtifactStore.meta(final_art) if has_final else {}
+
+                # Run gần nhất / lỗi / unknown
+                recent_runs = s.scalars(
+                    select(Run).where(Run.campaign_id == cid).order_by(Run.created_at.desc()).limit(10)
+                ).all()
+                has_unknown = any(r.state == "unknown" for r in recent_runs)
+                last_err = ""
+                if recent_runs and recent_runs[0].state in ("error", "unknown"):
+                    last_err = str(recent_runs[0].error or "")
+
+                intake = self._get_intake(cid)
+                if intake and intake.get("state") == "error" and not last_err:
+                    last_err = str(intake.get("error") or "")
+
+                active_exec = self.runner.active_exec(cid)
+                progs = all_prog.get(cid) or []
+                live_msg = ""
+                live_started: float | None = None
+                stage = "draft"
+
+                if intake and intake.get("state") == "analyzing":
+                    stage = "analyzing"
+                    live_msg = str(intake.get("message") or "AI đang phân tích ảnh…")
+                    live_started = intake.get("started_at")
+                elif active_exec or progs:
+                    p0 = progs[0] if progs else None
+                    live_msg = str(p0.get("message") or "Đang xử lý…") if p0 else "Đang khởi chạy…"
+                    live_started = p0.get("started_at") if p0 else None
+                    if p0 and p0.get("step_key") == "clip":
+                        stage = "queued_flow" if p0.get("queued") else "rendering"
+                    elif p0 and p0.get("step_key") in ("assemble", "voice"):
+                        stage = "assembling"
+                    elif p0 and p0.get("step_key") == "script":
+                        stage = "scripting"
+                    else:
+                        stage = "rendering"
+                elif has_final:
+                    stage = "ready"
+                elif has_script and clips_total > 0 and clips_done >= clips_total:
+                    stage = "review_clips"
+                elif clips_done > 0:
+                    stage = "partial_clips"
+                elif has_script:
+                    stage = "scripted"
+                else:
+                    stage = "draft"
+
+                has_error = bool(last_err) or has_unknown
+                counts["all"] += 1
+                if stage in ("analyzing", "scripting", "queued_flow", "rendering", "assembling"):
+                    counts["active"] += 1
+                elif stage == "ready":
+                    counts["ready"] += 1
+                elif stage in ("review_clips", "partial_clips"):
+                    counts["review_clips"] += 1
+                elif stage == "scripted":
+                    counts["scripted"] += 1
+                else:
+                    counts["draft"] += 1
+                if has_error:
+                    counts["error"] += 1
+
+                items.append({
+                    **self._campaign_dict(c),
+                    "thumb_artifact_id": thumb_id or None,
+                    "product_count": product_count,
+                    "subject_mode": str(strat.get("subject_mode") or "product_only"),
+                    "duration_preset": str(strat.get("duration_preset") or "15s"),
+                    "angle_id": str(strat.get("angle_id") or "product_showcase"),
+                    "total_seconds": total_sec,
+                    "has_script": has_script,
+                    "clips_done": clips_done,
+                    "clips_total": clips_total,
+                    "has_final": has_final,
+                    "final_artifact_id": final_art.id if has_final else None,
+                    "final_seconds": final_meta.get("seconds"),
+                    "stage": stage,
+                    "active_exec": active_exec,
+                    "live_message": live_msg,
+                    "live_started_at": live_started,
+                    "has_error": has_error,
+                    "has_unknown_run": has_unknown,
+                    "last_error": last_err,
+                    "spent_credit": self.engine.spent_credit(s, cid),
+                    "est_credit_draft": est_draft,
+                    "est_credit_final": est_final,
+                })
+
+        return {"items": items, "queue": self.runner.queue_summary(), "counts": counts}
+
+    def batch_run(
+        self,
+        campaign_ids: list[str],
+        target: str = "clip",
+        tier: str = "final",
+        confirm_credit: bool = False,
+    ) -> dict[str, Any]:
+        """Đẩy hàng loạt nhiều sản phẩm vào dây chuyền LLM (viết kịch bản) hoặc hàng đợi Flow (tạo video)."""
+        if target not in ("script", "clip"):
+            raise CampaignError("Chạy hàng loạt chỉ hỗ trợ bước 'script' hoặc 'clip'.")
+        if not campaign_ids:
+            raise CampaignError("Chưa chọn sản phẩm nào để chạy hàng loạt.")
+
+        planned: list[dict[str, Any]] = []
+        skipped: list[dict[str, str]] = []
+        total_est = 0
+        total_known = 0
+        unknown_items = 0
+
+        with self.session() as s:
+            for cid in dict.fromkeys(campaign_ids):
+                c = s.get(Campaign, cid)
+                if c is None:
+                    skipped.append({"id": cid, "reason": "Không tìm thấy chiến dịch"})
+                    continue
+                if self.runner.active_exec(cid):
+                    skipped.append({"id": cid, "name": c.name, "reason": "Đang chạy"})
+                    continue
+                p = self.engine.plan(s, cid, target, tier)
+                if p.runnable == 0:
+                    skipped.append({"id": cid, "name": c.name, "reason": "Không có việc cần chạy hoặc thiếu đầu vào"})
+                    continue
+                if p.over_budget:
+                    skipped.append({"id": cid, "name": c.name, "reason": "Vượt trần credit"})
+                    continue
+                est = int(p.estimated_credit if p.estimated_credit is not None else p.total_credit)
+                total_est += est
+                total_known += int(p.total_credit or 0)
+                unknown_items += int(p.unknown_cost_items or 0)
+                planned.append({"id": cid, "name": c.name, "credit": est, "runnable": p.runnable})
+
+        if not planned:
+            return {"started": [], "skipped": skipped, "total_credit": 0}
+
+        if target == "clip" and (total_est > 0 or unknown_items > 0) and not confirm_credit:
+            return {
+                "confirm_required": True,
+                "target": target,
+                "tier": tier,
+                "total_credit": total_est,
+                "known_credit": total_known,
+                "unknown_cost_items": unknown_items,
+                "campaigns": planned,
+                "skipped": skipped,
+            }
+
+        started: list[dict[str, Any]] = []
+        for item in planned:
+            cid = item["id"]
+            try:
+                out = self.run(cid, target=target, tier=tier, confirm_credit=True)
+                started.append({"id": cid, "name": item["name"], "exec_id": out["exec_id"], "credit": item["credit"]})
+            except Exception as exc:  # noqa: BLE001
+                skipped.append({"id": cid, "name": item["name"], "reason": str(exc)})
+        return {"started": started, "skipped": skipped, "total_credit": total_est}
+
     def update_campaign(self, cid: str, **fields: Any) -> dict[str, Any]:
         with self.session() as s:
             c = self._campaign(s, cid)
@@ -130,6 +456,7 @@ class CampaignService:
             progress = self.runner.progress_for(cid)
             out = self.engine.campaign_state(s, cid, tier)
             out["active_exec"] = active_exec
+            out["intake"] = self._get_intake(cid)
             for block in out["blocks"]:
                 for step in block["steps"]:
                     for el in step["elements"]:

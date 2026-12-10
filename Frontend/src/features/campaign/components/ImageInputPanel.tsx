@@ -14,6 +14,7 @@ interface Props {
   roles: { value: string; label: string }[]
   maxImages: number
   allowClear?: boolean
+  compact?: boolean
   state: CampaignState
   artifacts: ArtifactView[]
   onChanged: () => Promise<void>
@@ -27,7 +28,7 @@ const sameList = (a: BundleMember[], b: BundleMember[]) =>
 const ACCEPT = 'image/png,image/jpeg,image/webp'
 
 /** Nhập ảnh cho bước input_files: lưới ô ảnh gọn (kéo thả để thêm), vai trò ngay trên ảnh, thanh Lưu chỉ hiện khi có thay đổi. */
-export function ImageInputPanel({ campaignId, stepKey, title, hint, roles, maxImages, allowClear = false, state, artifacts, onChanged, onError, onPreview }: Props) {
+export function ImageInputPanel({ campaignId, stepKey, title, hint, roles, maxImages, allowClear = false, compact = false, state, artifacts, onChanged, onError, onPreview }: Props) {
   const step = state.blocks.flatMap(b => b.steps).find(s => s.key === stepKey)
   const element = step?.elements[0]
   const saved = useMemo(() => {
@@ -108,15 +109,24 @@ export function ImageInputPanel({ campaignId, stepKey, title, hint, roles, maxIm
   }
 
   return (
-    <section className="cp-card" data-testid={`images-${stepKey}`}>
-      <header className="cp-card-head">
-        <h3>{title}</h3>
-        {!single && <span className="cp-count">{draft.length}/{maxImages}</span>}
-        <Badge badge={describeElement(element)} />
-      </header>
-      <p className="cp-hint cp-hint-tight">{hint}</p>
+    <section className={compact ? 'cp-img-strip' : 'cp-card'} data-testid={`images-${stepKey}`}>
+      {compact ? (
+        <div className="cp-img-strip-head">
+          <span className="cp-img-strip-title">{title} {!single && <small>({draft.length}/{maxImages})</small>}</span>
+          <Badge badge={describeElement(element)} />
+        </div>
+      ) : (
+        <>
+          <header className="cp-card-head">
+            <h3>{title}</h3>
+            {!single && <span className="cp-count">{draft.length}/{maxImages}</span>}
+            <Badge badge={describeElement(element)} />
+          </header>
+          <p className="cp-hint cp-hint-tight">{hint}</p>
+        </>
+      )}
 
-      <ul className={`cp-tiles ${single ? 'cp-tiles-single' : ''}`}>
+      <ul className={`cp-tiles ${single ? 'cp-tiles-single' : ''} ${compact ? 'cp-tiles-compact' : ''}`}>
         {draft.map((m, i) => (
           <li key={m.artifact_id} className="cp-tile">
             <button type="button" className="cp-tile-img" onClick={() => onPreview(artifactUrl(m.artifact_id))} title={`${filenameOf(m.artifact_id)} · bấm để xem lớn`}>
@@ -159,14 +169,14 @@ export function ImageInputPanel({ campaignId, stepKey, title, hint, roles, maxIm
       )}
 
       {dirty ? (
-        <div className="cp-savebar" role="status">
-          <span className="cp-dirty">Có thay đổi chưa lưu</span>
-          <button type="button" className="btn-g cp-small" disabled={busy} onClick={() => setDraft(saved)}><Undo2 size={13} /> Hoàn tác</button>
-          <button type="button" className="btn-p cp-small" onClick={() => void save()} disabled={busy || (!allowClear && draft.length === 0)}>
-            <Save size={13} /> {draft.length === 0 && allowClear ? 'Gỡ ảnh' : 'Lưu ảnh'}
+        <div className={compact ? 'cp-inline-save' : 'cp-savebar'} role="status">
+          <span className="cp-dirty">Ảnh có thay đổi chưa lưu</span>
+          <button type="button" className="btn-g cp-xs" disabled={busy} onClick={() => setDraft(saved)}><Undo2 size={12} /> Hoàn tác</button>
+          <button type="button" className="btn-p cp-xs" onClick={() => void save()} disabled={busy || (!allowClear && draft.length === 0)}>
+            <Save size={12} /> {draft.length === 0 && allowClear ? 'Gỡ ảnh' : 'Lưu ảnh'}
           </button>
         </div>
-      ) : saved.length > 0 && (
+      ) : (!compact && saved.length > 0) && (
         <p className="cp-note">Đổi ảnh thì các bước sau nên làm lại; kết quả hiện tại không bị xóa.</p>
       )}
     </section>

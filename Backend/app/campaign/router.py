@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
@@ -31,6 +31,13 @@ class CampaignUpdate(BaseModel):
     niche: Optional[str] = None
     platform: Optional[str] = None
     credit_cap: Optional[int] = Field(default=None, ge=0)
+
+
+class BatchRunBody(BaseModel):
+    campaign_ids: list[str] = Field(default_factory=list)
+    target: str = "clip"
+    tier: str = "final"
+    confirm_credit: bool = False
 
 
 class ParamsBody(BaseModel):
@@ -138,7 +145,54 @@ def meta():
     svc = get_service()
     return {"executors": sorted(svc.runner.executors), "gated_steps": sorted(s.key for s in graph.STEPS if s.gate),
             "steps": [s.key for s in graph.STEPS], "blocks": [{"block": n, "title": t} for n, t in graph.BLOCKS.items()],
-            "features": ["exports", "formats", "v4", "sequential_chain", "product_only", "hook_variants", "hybrid_upload"]}
+            "features": ["exports", "formats", "v4", "factory", "sequential_chain", "product_only", "hook_variants", "hybrid_upload"]}
+
+
+@router.get("/board")
+def factory_board(tier: str = "final"):
+    """Bảng dây chuyền Factory: trạng thái live của toàn bộ sản phẩm + hàng đợi Flow."""
+    return _call(get_service().board, tier)
+
+
+@router.post("/quick-intake")
+async def quick_intake(
+    files: list[UploadFile] = File(...),
+    name: str = Form(""),
+    duration_preset: str = Form("15s"),
+    subject_mode: str = Form("product_only"),
+    angle_id: str = Form("product_showcase"),
+    aspect: str = Form("9:16"),
+    audio_mode: str = Form("flow_native"),
+    auto_analyze: bool = Form(True),
+    auto_script: bool = Form(False),
+    tier: str = Form("final"),
+):
+    raw_files: list[tuple[str, bytes]] = []
+    for f in files[:5]:
+        data = await f.read()
+        if data:
+            raw_files.append((f.filename or "product.png", data))
+    return _call(
+        get_service().quick_intake,
+        name=name,
+        files=raw_files,
+        duration_preset=duration_preset,
+        subject_mode=subject_mode,
+        angle_id=angle_id,
+        aspect=aspect,
+        audio_mode=audio_mode,
+        auto_analyze=auto_analyze,
+        auto_script=auto_script,
+        tier=tier,
+    )
+
+
+@router.post("/batch-run")
+def batch_run(body: BatchRunBody):
+    res = _call(get_service().batch_run, body.campaign_ids, body.target, body.tier, body.confirm_credit)
+    if res.get("confirm_required"):
+        return JSONResponse(status_code=409, content={"error": "batch_confirm_required", **res})
+    return res
 
 
 @router.get("/formats")
