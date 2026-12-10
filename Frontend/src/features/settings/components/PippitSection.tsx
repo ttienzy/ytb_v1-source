@@ -1,23 +1,31 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
+  AlertCircle,
   Bot,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock3,
   ExternalLink,
+  Info,
   Loader2,
-  Music,
+  LogOut,
   Plus,
   RefreshCw,
   Search,
   Share2,
   Trash2,
-  Video,
   X,
 } from 'lucide-react'
 import { API_URL } from '../../../shared/constants'
 import type { PippitAccount, PippitTask } from '../types'
+import {
+  findDuplicateChannelsAcrossAccounts,
+  makeChannelSlotKey,
+} from '../utils/pippitDuplicates'
+
+type OAuthPlatform = 'facebook' | 'tiktok' | 'instagram'
+type NoticeTone = 'ok' | 'err' | 'info'
 
 function FacebookIcon({ size = 12 }: { size?: number }) {
   return (
@@ -35,10 +43,29 @@ function TikTokIcon({ size = 12 }: { size?: number }) {
   )
 }
 
+function InstagramIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
+      <path d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zm0-2.163c-3.259 0-3.667.014-4.947.072-4.358.2-6.78 2.618-6.98 6.98-.059 1.281-.073 1.689-.073 4.948 0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98 1.281.058 1.689.072 4.948.072 3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98-1.281-.059-1.69-.073-4.949-.073zm0 5.838c-3.403 0-6.162 2.759-6.162 6.162s2.759 6.163 6.162 6.163 6.162-2.759 6.162-6.163c0-3.403-2.759-6.162-6.162-6.162zm0 10.162c-2.209 0-4-1.79-4-4 0-2.209 1.791-4 4-4s4 1.791 4 4c0 2.21-1.791 4-4 4zm6.406-11.845c-.796 0-1.441.645-1.441 1.44s.645 1.44 1.441 1.44c.795 0 1.439-.645 1.439-1.44s-.644-1.44-1.439-1.44z" />
+    </svg>
+  )
+}
+
+function getPlatformLabel(platform: OAuthPlatform): string {
+  if (platform === 'facebook') return 'Facebook Page'
+  if (platform === 'tiktok') return 'TikTok'
+  return 'Instagram'
+}
+
 export function PippitSection() {
   const [accounts, setAccounts] = useState<PippitAccount[]>([])
   const [loading, setLoading] = useState(false)
-  const [message, setMessage] = useState('')
+  const [notice, setNotice] = useState<{ tone: NoticeTone; text: string } | null>(null)
+  const [connectingKey, setConnectingKey] = useState<string | null>(null)
+  const [unbindingKey, setUnbindingKey] = useState<string | null>(null)
+  const [clearingSession, setClearingSession] = useState(false)
+
+  const hasDesktopOAuth = Boolean(window.desktop?.openPippitOAuth)
 
   // Search & Pagination
   const [searchQuery, setSearchQuery] = useState('')
@@ -77,11 +104,11 @@ export function PippitSection() {
   async function handleAddAccount(e: React.FormEvent) {
     e.preventDefault()
     if (!addEmail.trim() || !addPassword.trim()) {
-      setMessage('Vui lòng nhập đầy đủ Email và Mật khẩu.')
+      setNotice({ tone: 'err', text: 'Vui lòng nhập đầy đủ Email và Mật khẩu.' })
       return
     }
     setLoading(true)
-    setMessage('')
+    setNotice(null)
     try {
       const res = await fetch(`${API_URL}/api/pippit/accounts/login-sync`, {
         method: 'POST',
@@ -99,41 +126,164 @@ export function PippitSection() {
       setAddEmail('')
       setAddPassword('')
       setAddProxy('')
-      setMessage(`Đã đăng nhập thành công cho ${data.email}!`)
+      setNotice({ tone: 'ok', text: `Đã đăng nhập thành công cho ${data.email}!` })
     } catch (err: any) {
-      setMessage(err.message || 'Lỗi đăng nhập tài khoản')
+      setNotice({ tone: 'err', text: err.message || 'Lỗi đăng nhập tài khoản' })
     } finally {
       setLoading(false)
     }
   }
 
+  async function syncAccountChannels(acc: PippitAccount) {
+    const res = await fetch(`${API_URL}/api/pippit/accounts/${acc.id}/refresh-pages`, {
+      method: 'POST',
+    })
+    const data = await res.json()
+    if (!res.ok) throw new Error(data.detail || 'Quét kênh liên kết thất bại')
+    await loadPippitAccounts()
+    return data as PippitAccount
+  }
+
   async function handleRefreshPages(acc: PippitAccount) {
     setLoading(true)
-    setMessage(`Đang quét lại các kênh liên kết cho ${acc.email}...`)
+    setNotice({ tone: 'info', text: `Đang quét lại các kênh liên kết cho ${acc.email}...` })
     try {
-      const res = await fetch(
-        `${API_URL}/api/pippit/accounts/${acc.id}/refresh-pages`,
-        {
-          method: 'POST',
-        }
-      )
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.detail || 'Quét kênh liên kết thất bại')
-      await loadPippitAccounts()
-      const fbCount = (data.facebook_pages || []).filter(
-        (p: any) => p.page_id
-      ).length
-      const ttCount = (data.tiktok_channels || []).filter(
-        (t: any) => t.channel_id
-      ).length
-      const total = fbCount + ttCount
-      setMessage(
-        `Đã quét xong: Tìm thấy ${fbCount} Facebook Pages và ${ttCount} TikTok (${total}/3 kênh) cho ${acc.email}.`
-      )
+      const data = await syncAccountChannels(acc)
+      const fbCount = (data.facebook_pages || []).filter(p => p.page_id).length
+      const ttCount = (data.tiktok_channels || []).filter(t => t.channel_id).length
+      const igCount = (data.instagram_channels || []).filter(i => i.channel_id).length
+      const total = fbCount + ttCount + igCount
+      const maxSlots = data.media_limit || 3
+      const parts = [
+        `${fbCount} Facebook Page`,
+        `${ttCount} TikTok`,
+        ...(igCount > 0 ? [`${igCount} Instagram`] : []),
+      ]
+      setNotice({
+        tone: 'ok',
+        text: `Đã quét xong: ${parts.join(', ')} (${total}/${maxSlots} kênh) cho ${acc.email}.`,
+      })
     } catch (err: any) {
-      setMessage(err.message || 'Lỗi quét lại kênh liên kết')
+      setNotice({ tone: 'err', text: err.message || 'Lỗi quét lại kênh liên kết' })
     } finally {
       setLoading(false)
+    }
+  }
+
+  async function handleConnectChannel(acc: PippitAccount, platform: OAuthPlatform) {
+    const openOAuth = window.desktop?.openPippitOAuth
+    if (!openOAuth) {
+      setNotice({
+        tone: 'err',
+        text: 'Tính năng kết nối trực tiếp cần chạy trong ứng dụng CreatorFlow Desktop (Electron).',
+      })
+      return
+    }
+    const key = `${acc.id}:${platform}`
+    const label = getPlatformLabel(platform)
+    setConnectingKey(key)
+    setNotice({
+      tone: 'info',
+      text: `Đang mở cửa sổ kết nối ${label} cho ${acc.email}...`,
+    })
+    try {
+      const result = await openOAuth({ accountId: acc.id, platform })
+      if (result.ok) {
+        try {
+          const synced = await syncAccountChannels(acc)
+          const fbCount = (synced.facebook_pages || []).filter(p => p.page_id).length
+          const ttCount = (synced.tiktok_channels || []).filter(t => t.channel_id).length
+          const igCount = (synced.instagram_channels || []).filter(i => i.channel_id).length
+          const total = fbCount + ttCount + igCount
+          const maxSlots = synced.media_limit || 3
+          setNotice({
+            tone: 'ok',
+            text: `Đã kết nối ${label} và tự đồng bộ cho ${acc.email} (${total}/${maxSlots} kênh).`,
+          })
+        } catch {
+          setNotice({
+            tone: 'ok',
+            text: `${result.message} Hãy bấm "Quét lại kênh" nếu kênh chưa hiển thị ngay.`,
+          })
+        }
+        return
+      }
+
+      // Nếu người dùng đã tới bước chọn Page Meta rồi tự bấm đóng hoặc báo limit -> quét lại để UI khớp thực tế.
+      if (result.reachedMetaSelect || result.status === 'bind_account_limit') {
+        try {
+          await syncAccountChannels(acc)
+        } catch {
+          // ignore secondary sync failure
+        }
+      }
+
+      setNotice({
+        tone: result.closedByUser ? 'info' : 'err',
+        text: result.message || `Chưa hoàn tất kết nối ${label}.`,
+      })
+    } catch (err: any) {
+      setNotice({
+        tone: 'err',
+        text: err?.message || `Không mở được cửa sổ kết nối ${label}.`,
+      })
+    } finally {
+      setConnectingKey(null)
+    }
+  }
+
+  async function handleUnbindChannel(
+    acc: PippitAccount,
+    platform: OAuthPlatform,
+    channelId: string,
+    displayName: string
+  ) {
+    const label = getPlatformLabel(platform)
+    if (!confirm(`Gỡ liên kết ${label} "${displayName}" khỏi tài khoản ${acc.email}?`)) return
+    const key = `${acc.id}:${platform}:${channelId}`
+    setUnbindingKey(key)
+    setNotice({ tone: 'info', text: `Đang gỡ liên kết "${displayName}" khỏi ${acc.email}...` })
+    try {
+      const res = await fetch(`${API_URL}/api/pippit/accounts/${acc.id}/unbind`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ platform, platform_user_id: channelId }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || 'Gỡ liên kết kênh thất bại')
+      await loadPippitAccounts()
+      setNotice({
+        tone: 'ok',
+        text: `Đã gỡ liên kết ${label} "${displayName}" khỏi ${acc.email}.`,
+      })
+    } catch (err: any) {
+      setNotice({ tone: 'err', text: err.message || 'Lỗi gỡ liên kết kênh' })
+    } finally {
+      setUnbindingKey(null)
+    }
+  }
+
+  async function handleClearSocialSession() {
+    const clearFn = window.desktop?.clearPippitOAuthSession
+    if (!clearFn) return
+    if (
+      !confirm(
+        'Xóa phiên đăng nhập Facebook / TikTok / Instagram đã lưu trong cửa sổ kết nối của app?\nLần bấm kết nối tiếp theo bạn sẽ đăng nhập nick mạng xã hội mới.'
+      )
+    ) {
+      return
+    }
+    setClearingSession(true)
+    try {
+      await clearFn()
+      setNotice({
+        tone: 'ok',
+        text: 'Đã xóa phiên đăng nhập mạng xã hội trong cửa sổ kết nối. Lần tới bạn có thể đăng nhập nick Facebook / TikTok khác.',
+      })
+    } catch (err: any) {
+      setNotice({ tone: 'err', text: err?.message || 'Không thể xóa phiên mạng xã hội.' })
+    } finally {
+      setClearingSession(false)
     }
   }
 
@@ -166,6 +316,11 @@ export function PippitSection() {
     }
   }
 
+  const duplicateReport = useMemo(
+    () => findDuplicateChannelsAcrossAccounts(accounts),
+    [accounts]
+  )
+
   const filteredAccounts = useMemo(() => {
     if (!searchQuery.trim()) return accounts
     const q = searchQuery.trim().toLowerCase()
@@ -178,7 +333,13 @@ export function PippitSection() {
       const ttMatch = acc.tiktok_channels?.some(
         t => t.nickname?.toLowerCase().includes(q) || t.channel_id?.includes(q)
       )
-      return Boolean(emailMatch || wsMatch || pageMatch || ttMatch)
+      const igMatch = acc.instagram_channels?.some(
+        i =>
+          i.nickname?.toLowerCase().includes(q) ||
+          i.handle?.toLowerCase().includes(q) ||
+          i.channel_id?.includes(q)
+      )
+      return Boolean(emailMatch || wsMatch || pageMatch || ttMatch || igMatch)
     })
   }, [accounts, searchQuery])
 
@@ -227,6 +388,18 @@ export function PippitSection() {
                   }}
                 />
               </div>
+              {hasDesktopOAuth && (
+                <button
+                  type="button"
+                  className="mailtm-btn-refresh"
+                  onClick={handleClearSocialSession}
+                  disabled={clearingSession || Boolean(connectingKey)}
+                  title="Xóa phiên đăng nhập Facebook / TikTok / Instagram đã lưu trong cửa sổ kết nối để đổi sang nick khác"
+                >
+                  {clearingSession ? <Loader2 size={12} className="spin" /> : <LogOut size={12} />}{' '}
+                  Đổi nick FB/TT
+                </button>
+              )}
               <button
                 type="button"
                 className="mailtm-btn-refresh"
@@ -307,6 +480,29 @@ export function PippitSection() {
             </form>
           )}
 
+          {duplicateReport.groups.length > 0 && (
+            <div role="status" className="pip-dup-summary-banner">
+              <AlertCircle size={14} style={{ flexShrink: 0 }} />
+              <span>
+                Phát hiện <strong>{duplicateReport.groups.length}</strong> kênh đang gắn trùng trên nhiều tài khoản Pippit (bấm tên kênh để lọc và gỡ bản thừa):
+              </span>
+              {duplicateReport.groups.map(group => (
+                <button
+                  key={group.key}
+                  type="button"
+                  className="pip-dup-chip"
+                  onClick={() => {
+                    setSearchQuery(group.channelName)
+                    setCurrentPage(1)
+                  }}
+                  title={`Đang gắn ở: ${group.emails.join(', ')}`}
+                >
+                  {group.channelName} ({group.emails.length} acc)
+                </button>
+              ))}
+            </div>
+          )}
+
           {accountsError ? (
             <div
               role="alert"
@@ -361,8 +557,11 @@ export function PippitSection() {
                 {paginatedAccounts.map(acc => {
                   const connectedFb = (acc.facebook_pages || []).filter(p => p.page_id)
                   const connectedTt = (acc.tiktok_channels || []).filter(t => t.channel_id)
-                  const totalConnected = connectedFb.length + connectedTt.length
-                  const remainingSlots = Math.max(0, 3 - totalConnected)
+                  const connectedIg = (acc.instagram_channels || []).filter(i => i.channel_id)
+                  const maxSlots = acc.media_limit || 3
+                  const totalConnected = connectedFb.length + connectedTt.length + connectedIg.length
+                  const remainingSlots = Math.max(0, maxSlots - totalConnected)
+                  const isAnyConnecting = Boolean(connectingKey)
 
                   return (
                     <div key={acc.id} className="pip-acc-card">
@@ -386,16 +585,16 @@ export function PippitSection() {
                           )}
                           <span
                             className={`pip-quota-badge ${
-                              totalConnected >= 3
+                              totalConnected >= maxSlots
                                 ? 'max'
                                 : totalConnected > 0
                                 ? 'active'
                                 : 'empty'
                             }`}
-                            title="Mỗi tài khoản Pippit hỗ trợ tối đa 3 kênh liên kết tổng cộng (Facebook Pages, TikTok, Instagram)"
+                            title={`Mỗi tài khoản Pippit hỗ trợ tối đa ${maxSlots} kênh liên kết tổng cộng (Facebook Pages, TikTok, Instagram)`}
                           >
-                            <Share2 size={11} /> {totalConnected}/3 Kênh
-                            {totalConnected >= 3 ? ' (Tối đa)' : ''}
+                            <Share2 size={11} /> {totalConnected}/{maxSlots} Kênh
+                            {totalConnected >= maxSlots ? ' (Tối đa)' : ''}
                           </span>
                         </div>
 
@@ -404,8 +603,8 @@ export function PippitSection() {
                             type="button"
                             className="mailtm-btn-refresh"
                             onClick={() => handleRefreshPages(acc)}
-                            disabled={loading}
-                            title="Quét lại các kênh Facebook Pages &amp; TikTok từ Pippit"
+                            disabled={loading || isAnyConnecting}
+                            title="Quét lại các kênh Facebook Pages, TikTok &amp; Instagram từ Pippit"
                           >
                             <RefreshCw size={11} className={loading ? 'spin' : ''} />{' '}
                             Quét lại kênh
@@ -416,7 +615,7 @@ export function PippitSection() {
                             onClick={() => handleViewTasks(acc)}
                             title="Xem lịch bài đăng của tài khoản này"
                           >
-                            <Clock3 size={11} /> Lịch đăng ({connectedFb.length})
+                            <Clock3 size={11} /> Lịch đăng ({totalConnected})
                           </button>
                           <button
                             type="button"
@@ -429,103 +628,302 @@ export function PippitSection() {
                         </div>
                       </div>
 
-                      {/* Connected Channels: Minimalist cards with Photo Avatars & 3-channel max quota */}
-                      {totalConnected === 0 ? (
-                        <div className="pip-empty-channels-banner">
-                          <span>
-                            Chưa liên kết kênh nào · Hỗ trợ tối đa 3 kênh (Facebook Pages, TikTok, Instagram)
-                          </span>
-                          <span className="pip-slots-remaining">Còn trống 3 slot</span>
-                        </div>
-                      ) : (
+                      {/* Connected Channels: Facebook Pages, TikTok & Instagram */}
+                      {totalConnected > 0 && (
                         <div className="pip-channels-wrap">
-                          {/* Facebook Pages with Photo */}
-                          {connectedFb.map((fb, idx) => (
-                            <div key={`fb-${fb.page_id || idx}`} className="pip-channel-card">
-                              <div className="pip-channel-avatar-wrap">
-                                {fb.avatar_url ? (
-                                  <img
-                                    src={fb.avatar_url}
-                                    alt=""
-                                    className="pip-channel-avatar"
-                                  />
-                                ) : (
-                                  <div className="pip-channel-avatar-placeholder fb">
-                                    <FacebookIcon size={12} />
-                                  </div>
-                                )}
-                                <span className="pip-platform-badge fb" title="Facebook Fanpage">
-                                  <FacebookIcon size={7} />
-                                </span>
-                              </div>
-                              <div className="pip-channel-info">
-                                <span className="pip-channel-name" title={fb.page_name}>
-                                  {fb.page_name}
-                                </span>
-                                <span className="pip-channel-sub">ID: {fb.page_id}</span>
-                              </div>
-                              <span
-                                className={`pip-channel-status ${
-                                  fb.un_expired ? 'ready' : 'warn'
-                                }`}
-                                title={fb.un_expired ? 'Sẵn sàng đăng bài' : 'Cần cấp quyền'}
+                          {/* Facebook Pages */}
+                          {connectedFb.map((fb, idx) => {
+                            const uKey = `${acc.id}:facebook:${fb.page_id}`
+                            const isUnbinding = unbindingKey === uKey
+                            const dupInfo = duplicateReport.bySlotKey.get(
+                              makeChannelSlotKey(acc.id, 'facebook', fb.page_id)
+                            )
+                            const dupShort = dupInfo
+                              ? dupInfo.otherEmails.map(e => e.split('@')[0]).join(', ')
+                              : ''
+                            return (
+                              <div
+                                key={`fb-${fb.page_id || idx}`}
+                                className={`pip-channel-card${dupInfo ? ' is-duplicate' : ''}`}
                               >
-                                {fb.un_expired ? 'Sẵn sàng' : 'Cần cấp quyền'}
-                              </span>
-                            </div>
-                          ))}
-
-                          {/* TikTok Channels with Photo */}
-                          {connectedTt.map((tt, idx) => (
-                            <div key={`tt-${tt.channel_id || idx}`} className="pip-channel-card">
-                              <div className="pip-channel-avatar-wrap">
-                                {tt.avatar_url ? (
-                                  <img
-                                    src={tt.avatar_url}
-                                    alt=""
-                                    className="pip-channel-avatar"
-                                  />
-                                ) : (
-                                  <div className="pip-channel-avatar-placeholder tt">
-                                    <TikTokIcon size={12} />
-                                  </div>
-                                )}
-                                <span className="pip-platform-badge tt" title="TikTok Channel">
-                                  <TikTokIcon size={7} />
-                                </span>
-                              </div>
-                              <div className="pip-channel-info">
-                                <span className="pip-channel-name" title={tt.nickname}>
-                                  {tt.nickname}{' '}
-                                  {tt.handle && (
-                                    <small className="pip-channel-handle">@{tt.handle}</small>
+                                <div className="pip-channel-avatar-wrap">
+                                  {fb.avatar_url ? (
+                                    <img
+                                      src={fb.avatar_url}
+                                      alt=""
+                                      className="pip-channel-avatar"
+                                    />
+                                  ) : (
+                                    <div className="pip-channel-avatar-placeholder fb">
+                                      <FacebookIcon size={12} />
+                                    </div>
                                   )}
-                                </span>
-                                <span className="pip-channel-sub">ID: {tt.channel_id}</span>
+                                  <span className="pip-platform-badge fb" title="Facebook Fanpage">
+                                    <FacebookIcon size={7} />
+                                  </span>
+                                </div>
+                                <div className="pip-channel-info">
+                                  <span className="pip-channel-name" title={fb.page_name}>
+                                    {fb.page_name}
+                                  </span>
+                                  <span className="pip-channel-sub">ID: {fb.page_id}</span>
+                                  {dupInfo && (
+                                    <span
+                                      className="pip-channel-dup-sub"
+                                      title={`Đang gắn trùng ở: ${dupInfo.otherEmails.join(', ')}`}
+                                    >
+                                      Trùng: {dupShort}
+                                    </span>
+                                  )}
+                                </div>
+                                {dupInfo ? (
+                                  <span
+                                    className="pip-channel-status dup"
+                                    title={`Kênh này cũng đang gắn ở: ${dupInfo.otherEmails.join(', ')}`}
+                                  >
+                                    Trùng kênh
+                                  </span>
+                                ) : (
+                                  <span
+                                    className={`pip-channel-status ${
+                                      fb.un_expired ? 'ready' : 'warn'
+                                    }`}
+                                    title={fb.un_expired ? 'Sẵn sàng đăng bài' : 'Cần cấp quyền'}
+                                  >
+                                    {fb.un_expired ? 'Sẵn sàng' : 'Cần cấp quyền'}
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  className="pip-channel-unbind"
+                                  onClick={() =>
+                                    handleUnbindChannel(acc, 'facebook', fb.page_id, fb.page_name)
+                                  }
+                                  disabled={isUnbinding || isAnyConnecting}
+                                  title={`Gỡ liên kết Facebook Page "${fb.page_name}"`}
+                                >
+                                  {isUnbinding ? <Loader2 size={11} className="spin" /> : <X size={12} />}
+                                </button>
                               </div>
-                              <span
-                                className={`pip-channel-status ${
-                                  tt.un_expired ? 'ready' : 'warn'
-                                }`}
-                                title={
-                                  tt.un_expired ? 'Sẵn sàng đăng video' : 'Hết hạn ủy quyền'
-                                }
-                              >
-                                {tt.un_expired ? 'Sẵn sàng' : 'Hết hạn'}
-                              </span>
-                            </div>
-                          ))}
+                            )
+                          })}
 
-                          {/* Empty slot indicator if < 3 channels */}
-                          {remainingSlots > 0 && (
-                            <div
-                              className="pip-channel-card empty-slot"
-                              title={`Tài khoản này còn có thể liên kết thêm ${remainingSlots} kênh nữa (tối đa 3 kênh / tài khoản Pippit)`}
+                          {/* TikTok Channels */}
+                          {connectedTt.map((tt, idx) => {
+                            const uKey = `${acc.id}:tiktok:${tt.channel_id}`
+                            const isUnbinding = unbindingKey === uKey
+                            const dupInfo = duplicateReport.bySlotKey.get(
+                              makeChannelSlotKey(acc.id, 'tiktok', tt.channel_id)
+                            )
+                            const dupShort = dupInfo
+                              ? dupInfo.otherEmails.map(e => e.split('@')[0]).join(', ')
+                              : ''
+                            return (
+                              <div
+                                key={`tt-${tt.channel_id || idx}`}
+                                className={`pip-channel-card${dupInfo ? ' is-duplicate' : ''}`}
+                              >
+                                <div className="pip-channel-avatar-wrap">
+                                  {tt.avatar_url ? (
+                                    <img
+                                      src={tt.avatar_url}
+                                      alt=""
+                                      className="pip-channel-avatar"
+                                    />
+                                  ) : (
+                                    <div className="pip-channel-avatar-placeholder tt">
+                                      <TikTokIcon size={12} />
+                                    </div>
+                                  )}
+                                  <span className="pip-platform-badge tt" title="TikTok Channel">
+                                    <TikTokIcon size={7} />
+                                  </span>
+                                </div>
+                                <div className="pip-channel-info">
+                                  <span className="pip-channel-name" title={tt.nickname}>
+                                    {tt.nickname}{' '}
+                                    {tt.handle && (
+                                      <small className="pip-channel-handle">@{tt.handle}</small>
+                                    )}
+                                  </span>
+                                  <span className="pip-channel-sub">ID: {tt.channel_id}</span>
+                                  {dupInfo && (
+                                    <span
+                                      className="pip-channel-dup-sub"
+                                      title={`Đang gắn trùng ở: ${dupInfo.otherEmails.join(', ')}`}
+                                    >
+                                      Trùng: {dupShort}
+                                    </span>
+                                  )}
+                                </div>
+                                {dupInfo ? (
+                                  <span
+                                    className="pip-channel-status dup"
+                                    title={`Kênh này cũng đang gắn ở: ${dupInfo.otherEmails.join(', ')}`}
+                                  >
+                                    Trùng kênh
+                                  </span>
+                                ) : (
+                                  <span
+                                    className={`pip-channel-status ${
+                                      tt.un_expired ? 'ready' : 'warn'
+                                    }`}
+                                    title={
+                                      tt.un_expired ? 'Sẵn sàng đăng video' : 'Hết hạn ủy quyền'
+                                    }
+                                  >
+                                    {tt.un_expired ? 'Sẵn sàng' : 'Hết hạn'}
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  className="pip-channel-unbind"
+                                  onClick={() =>
+                                    handleUnbindChannel(acc, 'tiktok', tt.channel_id, tt.nickname)
+                                  }
+                                  disabled={isUnbinding || isAnyConnecting}
+                                  title={`Gỡ liên kết TikTok "${tt.nickname}"`}
+                                >
+                                  {isUnbinding ? <Loader2 size={11} className="spin" /> : <X size={12} />}
+                                </button>
+                              </div>
+                            )
+                          })}
+
+                          {/* Instagram Channels */}
+                          {connectedIg.map((ig, idx) => {
+                            const uKey = `${acc.id}:instagram:${ig.channel_id}`
+                            const isUnbinding = unbindingKey === uKey
+                            const dupInfo = duplicateReport.bySlotKey.get(
+                              makeChannelSlotKey(acc.id, 'instagram', ig.channel_id)
+                            )
+                            const dupShort = dupInfo
+                              ? dupInfo.otherEmails.map(e => e.split('@')[0]).join(', ')
+                              : ''
+                            return (
+                              <div
+                                key={`ig-${ig.channel_id || idx}`}
+                                className={`pip-channel-card${dupInfo ? ' is-duplicate' : ''}`}
+                              >
+                                <div className="pip-channel-avatar-wrap">
+                                  {ig.avatar_url ? (
+                                    <img
+                                      src={ig.avatar_url}
+                                      alt=""
+                                      className="pip-channel-avatar"
+                                    />
+                                  ) : (
+                                    <div className="pip-channel-avatar-placeholder ig">
+                                      <InstagramIcon size={12} />
+                                    </div>
+                                  )}
+                                  <span className="pip-platform-badge ig" title="Instagram Account">
+                                    <InstagramIcon size={7} />
+                                  </span>
+                                </div>
+                                <div className="pip-channel-info">
+                                  <span className="pip-channel-name" title={ig.nickname}>
+                                    {ig.nickname}{' '}
+                                    {ig.handle && (
+                                      <small className="pip-channel-handle">@{ig.handle}</small>
+                                    )}
+                                  </span>
+                                  <span className="pip-channel-sub">ID: {ig.channel_id}</span>
+                                  {dupInfo && (
+                                    <span
+                                      className="pip-channel-dup-sub"
+                                      title={`Đang gắn trùng ở: ${dupInfo.otherEmails.join(', ')}`}
+                                    >
+                                      Trùng: {dupShort}
+                                    </span>
+                                  )}
+                                </div>
+                                {dupInfo ? (
+                                  <span
+                                    className="pip-channel-status dup"
+                                    title={`Kênh này cũng đang gắn ở: ${dupInfo.otherEmails.join(', ')}`}
+                                  >
+                                    Trùng kênh
+                                  </span>
+                                ) : (
+                                  <span
+                                    className={`pip-channel-status ${
+                                      ig.un_expired ? 'ready' : 'warn'
+                                    }`}
+                                    title={
+                                      ig.un_expired ? 'Đã liên kết trên Pippit' : 'Hết hạn ủy quyền'
+                                    }
+                                  >
+                                    {ig.un_expired ? 'Đã nối' : 'Hết hạn'}
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  className="pip-channel-unbind"
+                                  onClick={() =>
+                                    handleUnbindChannel(acc, 'instagram', ig.channel_id, ig.nickname)
+                                  }
+                                  disabled={isUnbinding || isAnyConnecting}
+                                  title={`Gỡ liên kết Instagram "${ig.nickname}"`}
+                                >
+                                  {isUnbinding ? <Loader2 size={11} className="spin" /> : <X size={12} />}
+                                </button>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+
+                      {/* Direct In-App Connect Bar whenever slots remain */}
+                      {remainingSlots > 0 && (
+                        <div className="pip-connect-bar">
+                          <div className="pip-connect-actions">
+                            <button
+                              type="button"
+                              className="pip-connect-btn fb"
+                              onClick={() => handleConnectChannel(acc, 'facebook')}
+                              disabled={isAnyConnecting || loading}
+                              title="Mở cửa sổ kết nối Facebook Page trực tiếp vào tài khoản Pippit này"
                             >
-                              <Plus size={12} />
-                              <span>Còn {remainingSlots} slot trống</span>
-                            </div>
-                          )}
+                              {connectingKey === `${acc.id}:facebook` ? (
+                                <Loader2 size={11} className="spin" />
+                              ) : (
+                                <FacebookIcon size={11} />
+                              )}{' '}
+                              + Facebook Page
+                            </button>
+                            <button
+                              type="button"
+                              className="pip-connect-btn tt"
+                              onClick={() => handleConnectChannel(acc, 'tiktok')}
+                              disabled={isAnyConnecting || loading}
+                              title="Mở cửa sổ kết nối TikTok trực tiếp vào tài khoản Pippit này"
+                            >
+                              {connectingKey === `${acc.id}:tiktok` ? (
+                                <Loader2 size={11} className="spin" />
+                              ) : (
+                                <TikTokIcon size={11} />
+                              )}{' '}
+                              + TikTok
+                            </button>
+                            <button
+                              type="button"
+                              className="pip-connect-btn ig"
+                              onClick={() => handleConnectChannel(acc, 'instagram')}
+                              disabled={isAnyConnecting || loading}
+                              title="Mở cửa sổ kết nối Instagram (Business/Creator qua Meta) trực tiếp vào tài khoản Pippit này"
+                            >
+                              {connectingKey === `${acc.id}:instagram` ? (
+                                <Loader2 size={11} className="spin" />
+                              ) : (
+                                <InstagramIcon size={11} />
+                              )}{' '}
+                              + Instagram
+                            </button>
+                          </div>
+                          <span className="pip-slots-remaining">
+                            Còn trống {remainingSlots}/{maxSlots} slot
+                          </span>
                         </div>
                       )}
                     </div>
@@ -622,20 +1020,20 @@ export function PippitSection() {
             </>
           )}
 
-          {message && (
-            <p
-              className="settings-message"
-              style={{
-                color: '#059669',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-                marginTop: 12,
-                fontSize: 12.5,
-              }}
+          {notice && (
+            <div
+              role={notice.tone === 'err' ? 'alert' : 'status'}
+              className={`pip-status-banner ${notice.tone}`}
             >
-              <CheckCircle2 size={14} /> {message}
-            </p>
+              {notice.tone === 'ok' ? (
+                <CheckCircle2 size={14} />
+              ) : notice.tone === 'err' ? (
+                <AlertCircle size={14} />
+              ) : (
+                <Info size={14} />
+              )}
+              <span>{notice.text}</span>
+            </div>
           )}
         </div>
       </div>

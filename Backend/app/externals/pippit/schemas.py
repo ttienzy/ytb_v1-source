@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -18,6 +20,15 @@ class TikTokChannelSlot(BaseModel):
     un_expired: bool = Field(default=True, description="Token ủy quyền còn hạn hay không")
 
 
+class InstagramChannelSlot(BaseModel):
+    channel_id: str = Field(default="", description="ID của tài khoản Instagram (platform_user_id)")
+    nickname: str = Field(default="", description="Tên hiển thị của tài khoản Instagram")
+    handle: str = Field(default="", description="Username Instagram (nếu có)")
+    avatar_url: str = Field(default="", description="Avatar của tài khoản Instagram")
+    status: str = Field(default="empty", description="Trạng thái: connected | empty | expired")
+    un_expired: bool = Field(default=True, description="Token ủy quyền còn hạn hay không")
+
+
 class PippitAccountOut(BaseModel):
     id: str
     mailtm_id: str | None = None
@@ -28,8 +39,43 @@ class PippitAccountOut(BaseModel):
     proxy: str = ""
     status: str = "active"
     created_at: str
+    media_limit: int = 3
     facebook_pages: list[FacebookPageSlot] = Field(default_factory=list)
     tiktok_channels: list[TikTokChannelSlot] = Field(default_factory=list)
+    instagram_channels: list[InstagramChannelSlot] = Field(default_factory=list)
+
+
+class PippitOAuthSessionRequest(BaseModel):
+    platform: Literal["facebook", "tiktok", "instagram"] = Field(
+        ..., description="Nền tảng cần kết nối OAuth: facebook | tiktok | instagram"
+    )
+
+
+class PippitOtherBoundChannel(BaseModel):
+    platform: Literal["facebook", "tiktok", "instagram"]
+    account_id: str
+    account_email: str
+    name: str
+    avatar_key: str = ""
+
+
+class PippitOAuthSessionOut(BaseModel):
+    account_id: str
+    email: str
+    platform: Literal["facebook", "tiktok", "instagram"]
+    oauth_url: str
+    cookie_header: str
+    proxy: str = ""
+    media_limit: int = 3
+    connected_count: int = 0
+    other_bound_channels: list[PippitOtherBoundChannel] = Field(default_factory=list)
+
+
+class PippitUnbindChannelRequest(BaseModel):
+    platform: Literal["facebook", "tiktok", "instagram"] = Field(
+        ..., description="Nền tảng của kênh cần gỡ liên kết"
+    )
+    platform_user_id: str = Field(..., min_length=1, description="ID kênh (page_id / channel_id)")
 
 
 class PippitLoginSyncRequest(BaseModel):

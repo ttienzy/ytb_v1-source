@@ -78,6 +78,15 @@ export type TikTokChannelSlot = {
   un_expired?: boolean
 }
 
+export type InstagramChannelSlot = {
+  channel_id: string
+  nickname: string
+  handle?: string
+  avatar_url?: string
+  status: string
+  un_expired?: boolean
+}
+
 export type PippitAccount = {
   id: string
   mailtm_id?: string
@@ -88,8 +97,10 @@ export type PippitAccount = {
   proxy?: string
   status: string
   created_at: string
+  media_limit?: number
   facebook_pages: FacebookPageSlot[]
   tiktok_channels?: TikTokChannelSlot[]
+  instagram_channels?: InstagramChannelSlot[]
 }
 
 export type PippitTask = {

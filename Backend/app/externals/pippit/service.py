@@ -11,9 +11,10 @@ from fastapi import HTTPException
 from app.core.config import TOOLS_DIR
 from app.core.storage import read_config, write_config
 from app.externals.pippit import client, sources
-from app.externals.pippit.client import PippitAuthError, PippitClient, PippitError
+from app.externals.pippit.client import PippitAuthError, PippitClient, PippitError, PippitSetupError
 from app.externals.pippit.schemas import (
     FacebookPageSlot,
+    InstagramChannelSlot,
     TikTokChannelSlot,
     PippitAccountOut,
     PippitBulkScheduleItem,
@@ -21,6 +22,8 @@ from app.externals.pippit.schemas import (
     PippitBulkScheduleResponse,
     PippitBulkScheduleResultItem,
     PippitLoginSyncRequest,
+    PippitOAuthSessionOut,
+    PippitOtherBoundChannel,
     PippitPublishRequest,
     PippitPublishResponse,
     PippitScheduleTaskOut,
@@ -152,8 +155,94 @@ def _format_tiktok_slots(real_channels: list[dict]) -> list[dict]:
     return slots
 
 
+def _format_instagram_slots(real_channels: list[dict]) -> list[dict]:
+    """Định dạng danh sách Instagram Channels thành danh sách slot quản lý."""
+    slots = []
+    for i, c in enumerate(real_channels):
+        channel_id = str(c.get("platform_user_id") or c.get("id") or "")
+        name = c.get("nickname") or c.get("name") or c.get("username") or f"Instagram {i+1}"
+        handle = c.get("handle") or c.get("unique_id") or c.get("username") or ""
+        avatar = c.get("avatar_url") or c.get("avatar") or ""
+        un_expired = bool(c.get("un_expired", True))
+        slots.append({
+            "channel_id": channel_id,
+            "nickname": name,
+            "handle": handle,
+            "avatar_url": avatar,
+            "status": "connected" if channel_id else "empty",
+            "un_expired": un_expired,
+        })
+    return slots
+
+
+def _to_account_out(acc: dict) -> PippitAccountOut:
+    return PippitAccountOut(
+        id=acc["id"],
+        mailtm_id=acc.get("mailtm_id"),
+        email=acc["email"],
+        password=acc.get("password", ""),
+        user_id=acc.get("user_id"),
+        workspace_id=acc.get("workspace_id"),
+        proxy=acc.get("proxy", ""),
+        status=acc.get("status", "active"),
+        created_at=acc.get("created_at", ""),
+        media_limit=int(acc.get("media_limit") or 3),
+        facebook_pages=[FacebookPageSlot(**p) for p in acc.get("facebook_pages", [])],
+        tiktok_channels=[TikTokChannelSlot(**t) for t in acc.get("tiktok_channels", [])],
+        instagram_channels=[InstagramChannelSlot(**ig) for ig in acc.get("instagram_channels", [])],
+    )
+
+
+def _fetch_bound_and_limit(c: PippitClient) -> tuple[dict[str, list[dict]], int]:
+    """Lấy danh sách kênh liên kết + hạn mức live (fallback 3 nếu API limit tạm lỗi)."""
+    bound = c.bound_accounts()
+    media_limit = 3
+    try:
+        lim = c.get_channel_limit()
+        media_limit = int(lim.get("media_limit") or 3)
+    except PippitAuthError:
+        raise
+    except Exception:
+        pass
+    return bound, media_limit
+
+
+def _run_with_relogin(acc: dict, fn, *, require_user_id: bool = False):
+    """Chạy thao tác với PippitClient, tự đăng nhập lại 1 lần nếu cookie hết hạn hoặc thiếu user_id."""
+    relogged = False
+    if not acc.get("cookies") or (require_user_id and not acc.get("user_id")):
+        if acc.get("email") and acc.get("password"):
+            try:
+                _relogin_account(acc)
+                relogged = True
+            except Exception as exc:
+                raise HTTPException(status_code=401, detail=f"Tự động đăng nhập lại thất bại: {exc}") from exc
+        else:
+            raise HTTPException(
+                status_code=401,
+                detail="Tài khoản thiếu cookie/user_id và không có mật khẩu để tự đăng nhập lại.",
+            )
+
+    try:
+        return fn(_account_client(acc)), relogged
+    except PippitAuthError:
+        if acc.get("email") and acc.get("password") and not relogged:
+            try:
+                _relogin_account(acc)
+                relogged = True
+                return fn(_account_client(acc)), relogged
+            except HTTPException:
+                raise
+            except Exception as exc:
+                raise HTTPException(status_code=401, detail=f"Tự động đăng nhập lại thất bại: {exc}") from exc
+        raise HTTPException(
+            status_code=401,
+            detail="Cookie hết hạn và không có mật khẩu để tự đăng nhập lại.",
+        )
+
+
 def login_and_sync_account(payload: PippitLoginSyncRequest) -> PippitAccountOut:
-    """Đăng nhập Pure HTTP bằng email + mật khẩu, lấy workspace_id và kéo Real Facebook & TikTok."""
+    """Đăng nhập Pure HTTP bằng email + mật khẩu, lấy workspace_id và kéo Real Facebook, TikTok, Instagram."""
     clean_email = payload.email.strip().lower()
     password = payload.password.strip()
     proxy = payload.proxy.strip()
@@ -169,19 +258,23 @@ def login_and_sync_account(payload: PippitLoginSyncRequest) -> PippitAccountOut:
     workspace_id = auth_data["workspace_id"]
     user_id = auth_data["user_id"]
 
-    # Kéo Real Facebook Pages & TikTok Channels
-    c = PippitClient(cookies=cookies, workspace_id=workspace_id, proxy=proxy)
+    # Kéo Real Facebook Pages, TikTok & Instagram Channels
+    c = PippitClient(cookies=cookies, workspace_id=workspace_id, proxy=proxy, user_id=user_id)
+    media_limit = 3
     try:
-        bound = c.bound_accounts()
+        bound, media_limit = _fetch_bound_and_limit(c)
         real_pages = bound.get("facebook", [])
         real_tiktoks = bound.get("tiktok", [])
+        real_instagrams = bound.get("instagram", [])
     except Exception as exc:
         print(f"[Pippit] Không thể kéo bound accounts ({exc}), sử dụng slots rỗng.")
         real_pages = []
         real_tiktoks = []
+        real_instagrams = []
 
     fb_slots = _format_facebook_slots(real_pages)
     tt_slots = _format_tiktok_slots(real_tiktoks)
+    ig_slots = _format_instagram_slots(real_instagrams)
 
     accounts = get_saved_pippit_accounts()
     account_id = f"pip_{clean_email.split('@')[0]}"
@@ -202,8 +295,10 @@ def login_and_sync_account(payload: PippitLoginSyncRequest) -> PippitAccountOut:
         "proxy": proxy,
         "status": "active",
         "created_at": datetime.now(timezone.utc).isoformat(),
+        "media_limit": media_limit,
         "facebook_pages": fb_slots,
         "tiktok_channels": tt_slots,
+        "instagram_channels": ig_slots,
     }
 
     if existing_idx != -1:
@@ -212,76 +307,200 @@ def login_and_sync_account(payload: PippitLoginSyncRequest) -> PippitAccountOut:
         accounts.insert(0, acc_record)
 
     _save_pippit_accounts(accounts)
-
-    return PippitAccountOut(
-        id=acc_record["id"],
-        mailtm_id=acc_record["mailtm_id"],
-        email=acc_record["email"],
-        password=acc_record["password"],
-        user_id=acc_record["user_id"],
-        workspace_id=acc_record["workspace_id"],
-        proxy=acc_record["proxy"],
-        status=acc_record["status"],
-        created_at=acc_record["created_at"],
-        facebook_pages=[FacebookPageSlot(**p) for p in acc_record["facebook_pages"]],
-        tiktok_channels=[TikTokChannelSlot(**t) for t in acc_record.get("tiktok_channels", [])],
-    )
+    return _to_account_out(acc_record)
 
 
 def refresh_account_pages(account_id: str) -> PippitAccountOut:
-    """Quét lại danh sách Real Facebook Pages và TikTok Channels từ Pippit."""
+    """Quét lại danh sách Real Facebook Pages, TikTok và Instagram Channels từ Pippit."""
     accounts = get_saved_pippit_accounts()
     acc = next((a for a in accounts if a.get("id") == account_id), None)
     if not acc:
         raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản Pippit.")
 
-    cookies = acc.get("cookies", "")
-    workspace_id = acc.get("workspace_id", "")
-    proxy = acc.get("proxy", "")
-    email = acc.get("email", "")
-    password = acc.get("password", "")
-
-    c = PippitClient(cookies=cookies, workspace_id=workspace_id, proxy=proxy)
     try:
-        bound = c.bound_accounts()
-        real_pages = bound.get("facebook", [])
-        real_tiktoks = bound.get("tiktok", [])
-    except PippitAuthError:
-        if email and password:
-            try:
-                auth = client.login(email, password, proxy=proxy)
-                cookies = auth["cookies"]
-                workspace_id = auth["workspace_id"]
-                acc["cookies"] = cookies
-                acc["workspace_id"] = workspace_id
-                c = PippitClient(cookies=cookies, workspace_id=workspace_id, proxy=proxy)
-                bound = c.bound_accounts()
-                real_pages = bound.get("facebook", [])
-                real_tiktoks = bound.get("tiktok", [])
-            except Exception as exc:
-                raise HTTPException(status_code=401, detail=f"Tự động đăng nhập lại thất bại: {exc}") from exc
-        else:
-            raise HTTPException(status_code=401, detail="Cookie hết hạn và không có mật khẩu để tự đăng nhập lại.")
+        (bound, media_limit), _ = _run_with_relogin(acc, _fetch_bound_and_limit)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Lỗi quét tài khoản liên kết: {exc}") from exc
 
-    acc["facebook_pages"] = _format_facebook_slots(real_pages)
-    acc["tiktok_channels"] = _format_tiktok_slots(real_tiktoks)
+    acc["media_limit"] = media_limit
+    acc["facebook_pages"] = _format_facebook_slots(bound.get("facebook", []))
+    acc["tiktok_channels"] = _format_tiktok_slots(bound.get("tiktok", []))
+    acc["instagram_channels"] = _format_instagram_slots(bound.get("instagram", []))
+    _save_pippit_accounts(accounts)
+    return _to_account_out(acc)
+
+
+def extract_avatar_key(avatar_url: str | None) -> str:
+    """Trích tên tệp ảnh gốc ổn định từ URL CDN (bỏ token ?oh=... / ~tplv-...), bỏ qua ảnh mặc định."""
+    raw = (avatar_url or "").strip()
+    if not raw:
+        return ""
+    lower = raw.lower()
+    if any(marker in lower for marker in ("rsrc.php", "default_avatar", "silhouette", "placeholder")):
+        return ""
+    path_only = raw.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    basename = path_only.rsplit("/", 1)[-1]
+    if "~" in basename:
+        basename = basename.split("~", 1)[0]
+    basename = basename.strip().lower()
+    if len(basename) < 12:
+        return ""
+    return basename
+
+
+def _collect_other_bound_channels(
+    accounts: list[dict], exclude_account_id: str, platform: str
+) -> list[PippitOtherBoundChannel]:
+    """Liệt kê tất cả kênh cùng nền tảng đã liên kết trên các tài khoản Pippit khác."""
+    items: list[PippitOtherBoundChannel] = []
+    for other in accounts:
+        oid = str(other.get("id") or "")
+        if not oid or oid == exclude_account_id:
+            continue
+        oemail = str(other.get("email") or oid)
+        if platform == "facebook":
+            for p in other.get("facebook_pages", []):
+                pid = str(p.get("page_id") or "").strip()
+                name = str(p.get("page_name") or "").strip()
+                if pid and name and not name.startswith("Slot "):
+                    items.append(
+                        PippitOtherBoundChannel(
+                            platform="facebook",
+                            account_id=oid,
+                            account_email=oemail,
+                            name=name,
+                            avatar_key=extract_avatar_key(p.get("avatar_url")),
+                        )
+                    )
+        elif platform == "tiktok":
+            for t in other.get("tiktok_channels", []):
+                cid = str(t.get("channel_id") or "").strip()
+                name = str(t.get("nickname") or "").strip()
+                if cid and name:
+                    items.append(
+                        PippitOtherBoundChannel(
+                            platform="tiktok",
+                            account_id=oid,
+                            account_email=oemail,
+                            name=name,
+                            avatar_key=extract_avatar_key(t.get("avatar_url")),
+                        )
+                    )
+        elif platform == "instagram":
+            for ig in other.get("instagram_channels", []):
+                cid = str(ig.get("channel_id") or "").strip()
+                name = str(ig.get("nickname") or "").strip()
+                if cid and name:
+                    items.append(
+                        PippitOtherBoundChannel(
+                            platform="instagram",
+                            account_id=oid,
+                            account_email=oemail,
+                            name=name,
+                            avatar_key=extract_avatar_key(ig.get("avatar_url")),
+                        )
+                    )
+    return items
+
+
+def prepare_oauth_session(account_id: str, platform: str) -> PippitOAuthSessionOut:
+    """Chuẩn bị phiên OAuth cho Electron Popup: xác thực cookie tươi, kiểm tra hạn mức live, dựng URL OAuth."""
+    try:
+        norm_platform = client.normalize_oauth_platform(platform)
+    except PippitSetupError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    accounts = get_saved_pippit_accounts()
+    acc = next((a for a in accounts if a.get("id") == account_id), None)
+    if not acc:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản Pippit.")
+
+    try:
+        (bound, media_limit), _ = _run_with_relogin(
+            acc, _fetch_bound_and_limit, require_user_id=True
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Không thể xác thực phiên Pippit trước khi mở OAuth: {exc}") from exc
+
+    fb = bound.get("facebook", [])
+    tt = bound.get("tiktok", [])
+    ig = bound.get("instagram", [])
+    connected_count = len(fb) + len(tt) + len(ig)
+
+    acc["media_limit"] = media_limit
+    acc["facebook_pages"] = _format_facebook_slots(fb)
+    acc["tiktok_channels"] = _format_tiktok_slots(tt)
+    acc["instagram_channels"] = _format_instagram_slots(ig)
     _save_pippit_accounts(accounts)
 
-    return PippitAccountOut(
-        id=acc["id"],
-        mailtm_id=acc.get("mailtm_id"),
+    if connected_count >= media_limit:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Tài khoản {acc['email']} đã đạt giới hạn tối đa {connected_count}/{media_limit} kênh. "
+                "Hãy gỡ bớt 1 kênh trước khi kết nối thêm."
+            ),
+        )
+
+    try:
+        oauth_url = client.build_oauth_url(str(acc.get("user_id") or ""), norm_platform)
+    except PippitSetupError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    other_bound_channels = _collect_other_bound_channels(accounts, acc["id"], norm_platform)
+
+    return PippitOAuthSessionOut(
+        account_id=acc["id"],
         email=acc["email"],
-        password=acc.get("password", ""),
-        user_id=acc.get("user_id"),
-        workspace_id=acc.get("workspace_id"),
-        proxy=acc.get("proxy", ""),
-        status=acc.get("status", "active"),
-        created_at=acc.get("created_at", ""),
-        facebook_pages=[FacebookPageSlot(**p) for p in acc["facebook_pages"]],
-        tiktok_channels=[TikTokChannelSlot(**t) for t in acc.get("tiktok_channels", [])],
+        platform=norm_platform,  # type: ignore[arg-type]
+        oauth_url=oauth_url,
+        cookie_header=str(acc.get("cookies") or ""),
+        proxy=str(acc.get("proxy") or ""),
+        media_limit=media_limit,
+        connected_count=connected_count,
+        other_bound_channels=other_bound_channels,
     )
+
+
+def unbind_account_channel(account_id: str, platform: str, platform_user_id: str) -> PippitAccountOut:
+    """Gỡ liên kết 1 kênh mạng xã hội trên Pippit (/api/account/v1/deAuthorize) rồi quét lại slot."""
+    try:
+        norm_platform = client.normalize_oauth_platform(platform)
+    except PippitSetupError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    uid = str(platform_user_id or "").strip()
+    if not uid:
+        raise HTTPException(status_code=400, detail="Thiếu ID kênh cần gỡ liên kết.")
+
+    accounts = get_saved_pippit_accounts()
+    acc = next((a for a in accounts if a.get("id") == account_id), None)
+    if not acc:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản Pippit.")
+
+    def _unbind_and_refresh(c: PippitClient):
+        c.deauthorize_channel(norm_platform, uid)
+        return _fetch_bound_and_limit(c)
+
+    try:
+        (bound, media_limit), _ = _run_with_relogin(acc, _unbind_and_refresh)
+    except HTTPException:
+        raise
+    except PippitSetupError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Gỡ liên kết kênh thất bại: {exc}") from exc
+
+    acc["media_limit"] = media_limit
+    acc["facebook_pages"] = _format_facebook_slots(bound.get("facebook", []))
+    acc["tiktok_channels"] = _format_tiktok_slots(bound.get("tiktok", []))
+    acc["instagram_channels"] = _format_instagram_slots(bound.get("instagram", []))
+    _save_pippit_accounts(accounts)
+    return _to_account_out(acc)
 
 
 def publish_video_to_page(payload: PippitPublishRequest) -> PippitPublishResponse:

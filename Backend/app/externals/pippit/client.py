@@ -19,6 +19,7 @@ import random
 import re
 import string
 import time
+import urllib.parse
 import zlib
 
 import requests
@@ -40,7 +41,89 @@ PIPPIT_STATUS_FAILED = 4  # status task đăng lỗi (đi kèm failed_reason)
 
 PLATFORM_FACEBOOK = 301
 PLATFORM_TIKTOK = 1
-TIKTOK_PLATFORM_TYPES = {1, 101, 1001}
+PLATFORM_INSTAGRAM = 311
+TIKTOK_PLATFORM_TYPES = {1, 1001}
+
+OAUTH_PLATFORM_MAP: dict[str, tuple[int, str]] = {
+    "facebook": (PLATFORM_FACEBOOK, "Facebook"),
+    "tiktok": (PLATFORM_TIKTOK, "TikTok"),
+    "instagram": (PLATFORM_INSTAGRAM, "Instagram"),
+}
+
+PIPPIT_OAUTH_REDIRECT_URI = "https://www.pippit.ai/api/account/v1/third_party_platform_authorization"
+TIKTOK_OAUTH_CLIENT_KEY = "awouwir2hoskssqg"
+TIKTOK_OAUTH_SCOPES = (
+    "user.info.basic,video.list,video.publish,video.upload,"
+    "video.insights,user.insights,user.info.stats"
+)
+META_OAUTH_CLIENT_ID = "1097554038121172"
+META_OAUTH_CONFIG_ID = "1647447085998973"
+
+
+def normalize_oauth_platform(platform: str) -> str:
+    """Chuẩn hóa tên nền tảng OAuth thành 'facebook' | 'tiktok' | 'instagram'."""
+    key = (platform or "").strip().lower()
+    aliases = {
+        "fb": "facebook",
+        "facebook": "facebook",
+        "facebookpage": "facebook",
+        "facebook_page": "facebook",
+        "tt": "tiktok",
+        "tiktok": "tiktok",
+        "ig": "instagram",
+        "ins": "instagram",
+        "instagram": "instagram",
+    }
+    normalized = aliases.get(key)
+    if not normalized:
+        raise PippitSetupError(f"Nền tảng không được hỗ trợ: {platform!r} (chỉ hỗ trợ facebook, tiktok, instagram).")
+    return normalized
+
+
+def build_oauth_state(user_id: str, platform: str) -> dict[str, str]:
+    """Tạo payload state khớp thuật toán Pippit: state_id = sha256(user_id)[15:47]."""
+    uid = str(user_id or "").strip()
+    if not uid:
+        raise PippitSetupError("Tài khoản Pippit thiếu user_id nên không thể tạo liên kết OAuth.")
+    norm = normalize_oauth_platform(platform)
+    _, state_platform = OAUTH_PLATFORM_MAP[norm]
+    state_id = hashlib.sha256(uid.encode("utf-8")).hexdigest()[15:47]
+    return {"platform": state_platform, "state_id": state_id}
+
+
+def build_oauth_url(user_id: str, platform: str, lang: str = "en") -> str:
+    """Dựng URL OAuth chính thức của Pippit cho Facebook Page, TikTok hoặc Instagram."""
+    norm = normalize_oauth_platform(platform)
+    state_json = json.dumps(build_oauth_state(user_id, norm), separators=(",", ":"))
+    if norm == "tiktok":
+        query = urllib.parse.urlencode(
+            {
+                "client_key": TIKTOK_OAUTH_CLIENT_KEY,
+                "scope": TIKTOK_OAUTH_SCOPES,
+                "response_type": "code",
+                "redirect_uri": PIPPIT_OAUTH_REDIRECT_URI,
+                "lang": lang,
+                "state": state_json,
+            },
+            quote_via=urllib.parse.quote,
+        )
+        return f"https://www.tiktok.com/v2/auth/authorize?{query}"
+
+    # Facebook Page và Instagram đều đi qua Meta Business Login v19.0
+    query = urllib.parse.urlencode(
+        {
+            "client_id": META_OAUTH_CLIENT_ID,
+            "config_id": META_OAUTH_CONFIG_ID,
+            "response_type": "code",
+            "redirect_uri": PIPPIT_OAUTH_REDIRECT_URI,
+            "lang": lang,
+            "display": "popup",
+            "auth_type": "rerequest",
+            "state": state_json,
+        },
+        quote_via=urllib.parse.quote,
+    )
+    return f"https://www.facebook.com/v19.0/dialog/oauth?{query}"
 
 GUEST_COOKIES = {
     "x-web-secsdk-uid": "754e5488-b206-4fb1-904e-1cd05ea701ee",
@@ -459,20 +542,61 @@ class PippitClient:
         )
         return r.json()
 
-    # -- Kéo Real Accounts (Facebook 301 & TikTok 1) ----------------------
+    # -- Kéo Real Accounts (Facebook 301, TikTok 1, Instagram 311) ---------
     def bound_accounts(self) -> dict[str, list[dict]]:
-        """Lấy danh sách các tài khoản liên kết (Facebook Pages, TikTok Channels) từ Pippit."""
-        body = {"platform_type": [1, 101, 201, 301, 401, 1001], "tt_creator": True}
+        """Lấy danh sách các tài khoản liên kết (Facebook Pages, TikTok, Instagram) từ Pippit."""
+        body = {
+            "platform_type": [PLATFORM_TIKTOK, PLATFORM_FACEBOOK, PLATFORM_INSTAGRAM],
+            "tt_creator": True,
+        }
         j = self.post("/api/account/v1/get_bind_account_list", body)
         if j.get("ret") != "0":
             if str(j.get("ret")) == "1017":
                 raise PippitAuthError("Cookie Pippit đã hết hạn - Cần đăng nhập lại.")
             raise PippitError(f"get_bind_account_list thất bại: {j}")
         p_info = (j.get("data") or {}).get("platform_user_info") or {}
-        
-        fb = p_info.get("301", []) or []
-        tt = (p_info.get("1", []) or []) + (p_info.get("101", []) or []) + (p_info.get("1001", []) or [])
-        return {"facebook": fb, "tiktok": tt}
+
+        fb = p_info.get(str(PLATFORM_FACEBOOK), []) or []
+        tt = (p_info.get(str(PLATFORM_TIKTOK), []) or []) + (p_info.get("1001", []) or [])
+        ig = p_info.get(str(PLATFORM_INSTAGRAM), []) or []
+        return {"facebook": fb, "tiktok": tt, "instagram": ig}
+
+    def get_channel_limit(self) -> dict:
+        """Lấy giới hạn kênh live từ Pippit (/api/account/v1/limit)."""
+        j = self.post("/api/account/v1/limit", {})
+        if j.get("ret") != "0":
+            if str(j.get("ret")) == "1017":
+                raise PippitAuthError("Cookie Pippit đã hết hạn - Cần đăng nhập lại.")
+            raise PippitError(f"limit thất bại: {j}")
+        entries = j.get("data") or []
+        media_limit = 3
+        platform_limits: dict[int, int] = {}
+        if isinstance(entries, list):
+            for entry in entries:
+                if isinstance(entry, dict) and entry.get("channel") == "media":
+                    raw_lim = entry.get("limit")
+                    if isinstance(raw_lim, int) and raw_lim > 0:
+                        media_limit = raw_lim
+                    for p_item in entry.get("platform_limit_list") or []:
+                        if isinstance(p_item, dict) and "platform" in p_item:
+                            platform_limits[int(p_item["platform"])] = int(p_item.get("limit", -1))
+                    break
+        return {"media_limit": media_limit, "platform_limits": platform_limits, "raw": entries}
+
+    def deauthorize_channel(self, platform: str, platform_user_id: str) -> dict:
+        """Hủy liên kết 1 kênh (Facebook Page / TikTok / Instagram) khỏi tài khoản Pippit."""
+        norm = normalize_oauth_platform(platform)
+        platform_code, _ = OAUTH_PLATFORM_MAP[norm]
+        uid = str(platform_user_id or "").strip()
+        if not uid:
+            raise PippitSetupError("Thiếu platform_user_id của kênh cần gỡ liên kết.")
+        body = {"platform_type": platform_code, "platform_user_id": uid}
+        j = self.post("/api/account/v1/deAuthorize", body)
+        if j.get("ret") != "0":
+            if str(j.get("ret")) == "1017":
+                raise PippitAuthError("Cookie Pippit đã hết hạn - Cần đăng nhập lại.")
+            raise PippitError(f"deAuthorize thất bại: {j.get('errmsg') or j}")
+        return j
 
     def facebook_accounts(self) -> list[dict]:
         """Lấy danh sách các Facebook Pages thật đã liên kết với tài khoản Pippit."""
@@ -481,6 +605,10 @@ class PippitClient:
     def tiktok_accounts(self) -> list[dict]:
         """Lấy danh sách các TikTok Channels thật đã liên kết với tài khoản Pippit."""
         return self.bound_accounts().get("tiktok", [])
+
+    def instagram_accounts(self) -> list[dict]:
+        """Lấy danh sách các tài khoản Instagram thật đã liên kết với tài khoản Pippit."""
+        return self.bound_accounts().get("instagram", [])
 
     # -- Upload Video Pipeline --------------------------------------------
     def prepare_upload_cloud(self, md5: str, size: int, file_type: str = "video") -> dict:

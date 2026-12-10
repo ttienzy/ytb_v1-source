@@ -7,6 +7,9 @@ contextBridge.exposeInMainWorld('desktop', {
   getDefaultVideoFolder: () => ipcRenderer.invoke('video:get-default-folder'),
   saveVideoFile: (folder: string, name: string, data: ArrayBuffer) => ipcRenderer.invoke('video:save-file', { folder, name, data }),
   probeNetwork: (targets: string[]) => ipcRenderer.invoke('network:probe', targets),
+  openPippitOAuth: (payload: { accountId: string; platform: 'facebook' | 'tiktok' | 'instagram' }) =>
+    ipcRenderer.invoke('pippit:open-oauth', payload),
+  clearPippitOAuthSession: () => ipcRenderer.invoke('pippit:clear-oauth-session'),
   getAppVersion: () => ipcRenderer.invoke('updater:get-app-version'),
   getUpdaterStatus: () => ipcRenderer.invoke('updater:get-status'),
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),

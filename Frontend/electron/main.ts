@@ -1,7 +1,23 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, session, shell } from 'electron'
 import type { AppUpdater } from 'electron-updater'
 import { isNewerVersion } from './version.ts'
 import { probe } from './networkProbe.ts'
+import {
+  buildElectronCookieDetails,
+  buildMetaSelectDuplicateGuardScript,
+  getPlatformDisplayName,
+  isAllowedOAuthPopupUrl,
+  isPippitCookieDomain,
+  isPippitOAuthPlatform,
+  parseCookieHeader,
+  parsePippitOAuthResultUrl,
+  parseProxyForElectron,
+  PIPPIT_OAUTH_PARTITION,
+  sanitizeBrowserUserAgent,
+  type PippitOAuthPlatform,
+  type PippitOAuthPopupResult,
+  type PippitOtherBoundChannel,
+} from './pippitOAuth.ts'
 import { basename, delimiter, join } from 'node:path'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -44,6 +60,7 @@ function getAppIcon() {
 }
 
 let mainWindow: BrowserWindow | null = null
+let activePippitOAuthWindow: BrowserWindow | null = null
 const backendProcesses: ChildProcess[] = []
 let voiceProcessStarted = false
 type UpdaterStatusPayload = {
@@ -343,6 +360,290 @@ ipcMain.handle('video:save-file', async (_event, payload: { folder: string; name
   return target
 })
 
+type PippitOAuthBackendSession = {
+  account_id: string
+  email: string
+  platform: PippitOAuthPlatform
+  oauth_url: string
+  cookie_header: string
+  proxy?: string
+  media_limit?: number
+  connected_count?: number
+  other_bound_channels?: PippitOtherBoundChannel[]
+}
+
+async function replacePippitCookiesOnly(oauthSession: Electron.Session, cookieHeader: string): Promise<void> {
+  const existing = await oauthSession.cookies.get({})
+  const pippitCookies = existing.filter((c) => isPippitCookieDomain(c.domain))
+  await Promise.allSettled(
+    pippitCookies.map((c) => {
+      const proto = c.secure ? 'https' : 'http'
+      const host = (c.domain || 'www.pippit.ai').replace(/^\.+/, '')
+      const url = `${proto}://${host}${c.path || '/'}`
+      return oauthSession.cookies.remove(url, c.name)
+    })
+  )
+
+  const freshPairs = parseCookieHeader(cookieHeader)
+  await Promise.allSettled(
+    freshPairs.map((pair) => oauthSession.cookies.set(buildElectronCookieDetails(pair.name, pair.value)))
+  )
+}
+
+async function fetchPippitOAuthSession(accountId: string, platform: PippitOAuthPlatform): Promise<PippitOAuthBackendSession> {
+  const endpoint = `${backendUrl}/api/pippit/accounts/${encodeURIComponent(accountId)}/oauth-session`
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ platform }),
+  })
+  const data = (await res.json().catch(() => ({}))) as Partial<PippitOAuthBackendSession> & { detail?: string }
+  if (!res.ok) {
+    throw new Error(data.detail || `Không chuẩn bị được phiên OAuth (HTTP ${res.status}).`)
+  }
+  if (!data.oauth_url || !data.cookie_header) {
+    throw new Error('Backend không trả về đầy đủ URL OAuth hoặc cookie phiên Pippit.')
+  }
+  return data as PippitOAuthBackendSession
+}
+
+ipcMain.handle(
+  'pippit:open-oauth',
+  async (_event, payload: { accountId?: unknown; platform?: unknown }): Promise<PippitOAuthPopupResult> => {
+    const accountId = typeof payload?.accountId === 'string' ? payload.accountId.trim() : ''
+    const platform = payload?.platform
+    if (!accountId || !isPippitOAuthPlatform(platform)) {
+      return { ok: false, status: 'invalid_args', message: 'Thiếu tài khoản Pippit hoặc nền tảng không hợp lệ.' }
+    }
+
+    if (activePippitOAuthWindow && !activePippitOAuthWindow.isDestroyed()) {
+      activePippitOAuthWindow.focus()
+      return {
+        ok: false,
+        status: 'busy',
+        message: 'Đang có một cửa sổ kết nối kênh mở sẵn. Hãy hoàn tất hoặc đóng cửa sổ đó trước.',
+      }
+    }
+
+    let sessionData: PippitOAuthBackendSession
+    try {
+      sessionData = await fetchPippitOAuthSession(accountId, platform)
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err || 'Không thể khởi tạo phiên kết nối kênh.')
+      return { ok: false, status: 'prepare_failed', message: msg }
+    }
+
+    const oauthSession = session.fromPartition(PIPPIT_OAUTH_PARTITION)
+    const cleanUa = sanitizeBrowserUserAgent(oauthSession.getUserAgent())
+    oauthSession.setUserAgent(cleanUa)
+
+    try {
+      await replacePippitCookiesOnly(oauthSession, sessionData.cookie_header)
+    } catch (err) {
+      console.error('[Electron][PippitOAuth] Cookie injection failed:', err)
+      return { ok: false, status: 'cookie_error', message: 'Không thể nạp phiên Pippit vào cửa sổ kết nối.' }
+    }
+
+    const proxyCfg = parseProxyForElectron(sessionData.proxy)
+    try {
+      if (proxyCfg) {
+        await oauthSession.setProxy({ proxyRules: proxyCfg.proxyRules })
+      } else {
+        await oauthSession.setProxy({ mode: 'system' })
+      }
+    } catch (err) {
+      console.warn('[Electron][PippitOAuth] Proxy setup warning:', err)
+    }
+
+    const platformLabel = getPlatformDisplayName(platform)
+    const appIcon = getAppIcon()
+
+    return await new Promise<PippitOAuthPopupResult>((resolve) => {
+      let settled = false
+      let reachedMetaSelect = false
+      let closeTimer: NodeJS.Timeout | null = null
+
+      const finish = (result: PippitOAuthPopupResult, closeDelayMs = 0) => {
+        if (settled) return
+        settled = true
+        if (closeTimer) clearTimeout(closeTimer)
+        const finalize = () => {
+          if (popup && !popup.isDestroyed()) {
+            popup.close()
+          }
+          resolve(result)
+        }
+        if (closeDelayMs > 0) {
+          closeTimer = setTimeout(finalize, closeDelayMs)
+        } else {
+          finalize()
+        }
+      }
+
+      const popup = new BrowserWindow({
+        title: `Kết nối ${platformLabel} · ${sessionData.email}`,
+        width: 580,
+        height: 760,
+        minWidth: 440,
+        minHeight: 560,
+        parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+        modal: false,
+        show: true,
+        autoHideMenuBar: true,
+        ...(appIcon ? { icon: appIcon } : {}),
+        webPreferences: {
+          partition: PIPPIT_OAUTH_PARTITION,
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
+      })
+
+      activePippitOAuthWindow = popup
+      popup.removeMenu()
+      popup.webContents.setUserAgent(cleanUa)
+
+      if (proxyCfg?.username !== undefined) {
+        popup.webContents.on('login', (event, _details, authInfo, callback) => {
+          if (authInfo.isProxy) {
+            event.preventDefault()
+            callback(proxyCfg.username || '', proxyCfg.password || '')
+          }
+        })
+      }
+
+      popup.webContents.setWindowOpenHandler(({ url }) => {
+        if (isAllowedOAuthPopupUrl(url)) {
+          return {
+            action: 'allow',
+            overrideBrowserWindowOptions: {
+              parent: popup,
+              width: 520,
+              height: 680,
+              autoHideMenuBar: true,
+              webPreferences: {
+                partition: PIPPIT_OAUTH_PARTITION,
+                sandbox: true,
+                contextIsolation: true,
+                nodeIntegration: false,
+              },
+            },
+          }
+        }
+        shell.openExternal(url)
+        return { action: 'deny' }
+      })
+
+      popup.webContents.on('did-create-window', (childWin) => {
+        childWin.removeMenu()
+        childWin.webContents.setUserAgent(cleanUa)
+      })
+
+      const otherBoundChannels = Array.isArray(sessionData.other_bound_channels)
+        ? sessionData.other_bound_channels
+        : []
+
+      const injectMetaDuplicateGuard = () => {
+        if (settled || popup.isDestroyed() || otherBoundChannels.length === 0) return
+        const currentUrl = popup.webContents.getURL()
+        const sig = parsePippitOAuthResultUrl(currentUrl)
+        if (!sig || sig.kind !== 'meta_select') return
+        const script = buildMetaSelectDuplicateGuardScript(otherBoundChannels)
+        void popup.webContents.executeJavaScript(script).catch(() => {
+          /* ignore if page navigated away mid-injection */
+        })
+      }
+
+      const handleUrl = (url: string) => {
+        if (settled) return
+        const signal = parsePippitOAuthResultUrl(url)
+        if (!signal) return
+        if (signal.kind === 'meta_select') {
+          reachedMetaSelect = true
+          if (!popup.isDestroyed()) {
+            popup.setTitle(`Chọn ${platformLabel} muốn gắn · ${sessionData.email}`)
+          }
+          return
+        }
+        finish(
+          {
+            ok: signal.ok,
+            status: signal.status,
+            platform: signal.platform || platform,
+            platformUserId: signal.platformUserId,
+            message: signal.message,
+            reachedMetaSelect,
+          },
+          signal.ok ? 650 : 350
+        )
+      }
+
+      popup.webContents.on('will-redirect', (_e, url) => handleUrl(url))
+      popup.webContents.on('did-redirect-navigation', (_e, url) => handleUrl(url))
+      popup.webContents.on('did-navigate', (_e, url) => {
+        handleUrl(url)
+        injectMetaDuplicateGuard()
+      })
+      popup.webContents.on('did-finish-load', () => {
+        injectMetaDuplicateGuard()
+      })
+
+      popup.webContents.on('did-fail-load', (_e, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+        // -3 = ERR_ABORTED (xảy ra bình thường khi 301/302 redirect)
+        if (!isMainFrame || errorCode === -3 || settled) return
+        finish({
+          ok: false,
+          status: 'load_error',
+          message: `Không tải được trang xác thực (${errorDescription || `code ${errorCode}`}). Kiểm tra mạng hoặc proxy.`,
+          reachedMetaSelect,
+        })
+      })
+
+      popup.on('closed', () => {
+        if (activePippitOAuthWindow === popup) {
+          activePippitOAuthWindow = null
+        }
+        if (closeTimer) {
+          clearTimeout(closeTimer)
+          closeTimer = null
+        }
+        if (!settled) {
+          settled = true
+          resolve({
+            ok: false,
+            status: 'cancelled',
+            closedByUser: true,
+            reachedMetaSelect,
+            message: 'Bạn đã đóng cửa sổ kết nối kênh.',
+          })
+        }
+      })
+
+      void popup.loadURL(sessionData.oauth_url, { userAgent: cleanUa }).catch((err: unknown) => {
+        if (settled) return
+        const msg = err instanceof Error ? err.message : String(err || '')
+        if (/ERR_ABORTED/i.test(msg)) return
+        finish({
+          ok: false,
+          status: 'load_error',
+          message: `Không mở được trang OAuth: ${msg}`,
+        })
+      })
+    })
+  }
+)
+
+ipcMain.handle('pippit:clear-oauth-session', async () => {
+  if (activePippitOAuthWindow && !activePippitOAuthWindow.isDestroyed()) {
+    activePippitOAuthWindow.close()
+  }
+  const oauthSession = session.fromPartition(PIPPIT_OAUTH_PARTITION)
+  await oauthSession.clearStorageData({
+    storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers', 'cachestorage'],
+  })
+  return { ok: true }
+})
+
 function setupAutoUpdater() {
   autoUpdater.autoDownload = false
   autoUpdater.autoInstallOnAppQuit = false
@@ -601,6 +902,10 @@ function cleanUpBackends() {
 }
 
 app.on('before-quit', () => {
+  if (activePippitOAuthWindow && !activePippitOAuthWindow.isDestroyed()) {
+    activePippitOAuthWindow.destroy()
+    activePippitOAuthWindow = null
+  }
   cleanUpBackends()
 })
 

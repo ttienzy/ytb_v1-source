@@ -20,6 +20,16 @@ export interface UpdaterStatusEvent {
   currentVersion?: string
 }
 
+export interface PippitOAuthPopupResult {
+  ok: boolean
+  status: string
+  message: string
+  platform?: string
+  platformUserId?: string
+  closedByUser?: boolean
+  reachedMetaSelect?: boolean
+}
+
 // File này có export nên là module: phải khai báo Window trong `declare global` thì nơi khác mới thấy window.desktop.
 declare global {
   interface Window {
@@ -31,6 +41,13 @@ declare global {
       saveVideoFile: (folder: string, name: string, data: ArrayBuffer) => Promise<string>
       /** Độ trễ (ms) tới từng nơi, null = không tới được. Thiếu khi app chưa mở lại sau khi cập nhật. */
       probeNetwork?: (targets: ('flow' | 'muse' | 'internet')[]) => Promise<{ flow?: number | null; muse?: number | null; internet?: number | null }>
+      /** Mở cửa sổ Electron OAuth kết nối Facebook Page / TikTok / Instagram vào đúng tài khoản Pippit. */
+      openPippitOAuth?: (payload: {
+        accountId: string
+        platform: 'facebook' | 'tiktok' | 'instagram'
+      }) => Promise<PippitOAuthPopupResult>
+      /** Xóa cookie Facebook/TikTok/Instagram lưu trong cửa sổ OAuth Electron để đổi nick mạng xã hội. */
+      clearPippitOAuthSession?: () => Promise<{ ok: boolean }>
       getAppVersion: () => Promise<string>
       getUpdaterStatus: () => Promise<UpdaterStatusEvent>
       checkForUpdates: () => Promise<UpdaterStatusEvent>

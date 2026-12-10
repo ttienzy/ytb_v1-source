@@ -9,10 +9,13 @@ from app.externals.pippit.schemas import (
     PippitBulkScheduleRequest,
     PippitBulkScheduleResponse,
     PippitLoginSyncRequest,
+    PippitOAuthSessionOut,
+    PippitOAuthSessionRequest,
     PippitPublishRequest,
     PippitPublishResponse,
     PippitScheduleTaskOut,
     PippitTasksOverview,
+    PippitUnbindChannelRequest,
 )
 
 router = APIRouter(prefix="/api/pippit", tags=["Pippit AI"])
@@ -50,8 +53,20 @@ def login_and_sync(payload: PippitLoginSyncRequest):
 
 @router.post("/accounts/{account_id}/refresh-pages", response_model=PippitAccountOut)
 def refresh_pages(account_id: str):
-    """Quét lại danh sách Real Facebook Pages từ Pippit cho tài khoản đã lưu."""
+    """Quét lại danh sách Real Facebook Pages, TikTok và Instagram từ Pippit cho tài khoản đã lưu."""
     return service.refresh_account_pages(account_id)
+
+
+@router.post("/accounts/{account_id}/oauth-session", response_model=PippitOAuthSessionOut)
+def prepare_oauth_session(account_id: str, payload: PippitOAuthSessionRequest):
+    """Chuẩn bị URL OAuth và cookie phiên cho cửa sổ kết nối kênh trong Electron."""
+    return service.prepare_oauth_session(account_id, payload.platform)
+
+
+@router.post("/accounts/{account_id}/unbind", response_model=PippitAccountOut)
+def unbind_channel(account_id: str, payload: PippitUnbindChannelRequest):
+    """Gỡ liên kết 1 kênh Facebook Page / TikTok / Instagram khỏi tài khoản Pippit."""
+    return service.unbind_account_channel(account_id, payload.platform, payload.platform_user_id)
 
 
 @router.get("/accounts/{account_id}/tasks", response_model=list[PippitScheduleTaskOut])
